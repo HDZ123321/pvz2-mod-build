@@ -1,29 +1,34 @@
 //
 // PvZ2ModEngine.m
-// 植物大战僵尸2 国服 v4.3.3 (com.popcap.ios.chs.PVZ2 arm64) 运行时桥接与修改引擎
+// 植物大战僵尸2 国服 v4.3.3 (com.popcap.ios.chs.PVZ2 arm64) 全家桶运行时引擎 v2.0
 //
-// 逆向确认的核心虚拟地址（未加 ASLR slide，基址 0x100000000）：
-//   gLawnApp                = 0x106667f50  (Board* = *(LawnApp + 0xa80))
-//   gTimeScaleMgr           = 0x10633b518  (float scale = *(mgr + 0x38))
-//   CheatManager::GetInst   = 0x100043dc8  (gCheatMgr = *(0x10633b5d0))
-//   CheatManager::IsEnabled = 0x10123aa64  (若已打静态跳板，则调用 *(0x1066aff00))
-//   gCheatBridgeSlot        = 0x1066aff00  (__DATA.__common 末尾空闲 8 字节槽)
-//   Board::AddSun           = 0x101824fbc  (阳光加密字段 Board+0x32c / 密钥 Board+0x330)
-//   Board::GetMaxSun        = 0x10184378c
-//   Board::KillAllZombies   = 0x101833094
-//   Board::PlantFoodAll     = 0x1018461ac
-//   Board::GetWaveMgr       = 0x101822b64  (uint8_t paused = *(waveMgr + 0x45))
-//   Board::ToggleFPSPig     = 0x101846eac
-//   RC::SetTimeScale        = 0x101b66a58  (void(float) -> s0)
-//   RC::NextWave            = 0x101b66b34
-//   RC::UnlockAllLevels     = 0x101b679fc
-//   ProfileMgr::GetInstance = 0x100041324
-//   ProfileMgr::GetActive   = 0x1019a846c
-//   PlayerProfile::GetCoins = 0x101967510  (加密字段 +0x2a0 / +0x2a4)
-//   PlayerProfile::SetCoins = 0x101967488
-//   PlayerProfile::GetGems  = 0x10195a0b8  (加密字段 +0x320 / +0x324)
-//   PlayerProfile::SetGems  = 0x10195a0f0
-//   saveCurrentProfile      = 0x101972e8c
+// 逆向实锤核心虚拟地址（未加 ASLR slide，基址 0x100000000）：
+//   gLawnApp                  = 0x106667f50  (Board* = *(LawnApp + 0xa80))
+//   gTimeScaleMgr             = 0x10633b518  (float scale = *(mgr + 0x38))
+//   gBattleOrderMgr           = 0x10633b980  (BattleOrderData 内嵌在 +0x188: +0x19c plevel, +0x1a0 ev, +0x1a4 pn, +0x1a8 is_privilege, +0x228 pln, +0x280 seckill_gem, +0x284 privilege_rank)
+//   gNewPVPBattlePassMgr      = 0x10633c3e0  (NewPVPBattlePassData 内嵌在 +0x180: +0x194 plevel, +0x198 ev, +0x19c pn, +0x1a0 is_privilege)
+//   CheatManager::GetInst     = 0x100043dc8  (gCheatMgr = *(0x10633b5d0))
+//   CheatManager::IsEnabled   = 0x10123aa64  (静态跳板调用 *(0x1066aff00))
+//   gCheatBridgeSlot          = 0x1066aff00  (__DATA.__common 末尾空闲 8 字节槽)
+//   Board::AddSun             = 0x101824fbc  (阳光加密字段 Board+0x32c / 密钥 Board+0x330)
+//   Board::GetMaxSun          = 0x10184378c
+//   Board::KillAllZombies     = 0x101833094
+//   Board::PlantFoodAll       = 0x1018461ac
+//   Board::GetWaveMgr         = 0x101822b64  (uint8_t paused = *(waveMgr + 0x45))
+//   Board::ToggleFPSPig       = 0x101846eac
+//   RC::SetTimeScale          = 0x101b66a58  (void(float) -> s0)
+//   RC::NextWave              = 0x101b66b34
+//   RC::UnlockAllLevels       = 0x101b679fc
+//   ProfileMgr::GetInstance   = 0x100041324
+//   ProfileMgr::GetActive     = 0x1019a846c
+//   PlayerProfile::GetCoins   = 0x101967510
+//   PlayerProfile::SetCoins   = 0x101967488
+//   PlayerProfile::GetGems    = 0x10195a0b8
+//   PlayerProfile::SetGems    = 0x10195a0f0
+//   PlayerProfile::SetGiveGem = 0x10195a6dc
+//   PlayerProfile::SetRechGem = 0x10195ad30
+//   PlayerProfile::HasMonthC  = 0x10195d200  (uint32_t mask = *(profile + 0x183c), bits 1/2/4/8)
+//   saveCurrentProfile        = 0x101972e8c
 //
 
 #import "PvZ2ModEngine.h"
@@ -31,35 +36,39 @@
 #import <stdint.h>
 #import <string.h>
 
-static NSString * const kPvZ2ModCheatFlagsKey = @"com.pvz2mod.cheat_flags_v1";
-static NSString * const kPvZ2ModLockSunKey    = @"com.pvz2mod.lock_sun_v1";
+static NSString * const kPvZ2ModCheatFlagsKey = @"com.pvz2mod.cheat_flags_v2";
+static NSString * const kPvZ2ModLockSunKey    = @"com.pvz2mod.lock_sun_v2";
 
 // 基准虚拟地址常量 (PvZ2 4.3.3 arm64)
-static const uintptr_t kVA_gLawnApp                = 0x106667f50ULL;
-static const uintptr_t kVA_gTimeScaleMgr           = 0x10633b518ULL;
-static const uintptr_t kVA_gCheatMgrSlot           = 0x10633b5d0ULL;
-static const uintptr_t kVA_CheatBridgeSlot         = 0x1066aff00ULL;
-static const uintptr_t kVA_CheatManager_GetInst    = 0x100043dc8ULL;
-static const uintptr_t kVA_CheatManager_IsEnabled  = 0x10123aa64ULL;
+static const uintptr_t kVA_gLawnApp                  = 0x106667f50ULL;
+static const uintptr_t kVA_gTimeScaleMgr             = 0x10633b518ULL;
+static const uintptr_t kVA_gCheatMgrSlot             = 0x10633b5d0ULL;
+static const uintptr_t kVA_gBattleOrderMgr           = 0x10633b980ULL;
+static const uintptr_t kVA_gNewPVPBattlePassMgr      = 0x10633c3e0ULL;
+static const uintptr_t kVA_CheatBridgeSlot           = 0x1066aff00ULL;
+static const uintptr_t kVA_CheatManager_GetInst      = 0x100043dc8ULL;
+static const uintptr_t kVA_CheatManager_IsEnabled    = 0x10123aa64ULL;
 
-static const uintptr_t kVA_Board_AddSun            = 0x101824fbcULL;
-static const uintptr_t kVA_Board_GetMaxSun         = 0x10184378cULL;
-static const uintptr_t kVA_Board_KillAllZombies    = 0x101833094ULL;
-static const uintptr_t kVA_Board_PlantFoodAll      = 0x1018461acULL;
-static const uintptr_t kVA_Board_GetWaveMgr        = 0x101822b64ULL;
-static const uintptr_t kVA_Board_ToggleFPSPig      = 0x101846eacULL;
+static const uintptr_t kVA_Board_AddSun              = 0x101824fbcULL;
+static const uintptr_t kVA_Board_GetMaxSun           = 0x10184378cULL;
+static const uintptr_t kVA_Board_KillAllZombies      = 0x101833094ULL;
+static const uintptr_t kVA_Board_PlantFoodAll        = 0x1018461acULL;
+static const uintptr_t kVA_Board_GetWaveMgr          = 0x101822b64ULL;
+static const uintptr_t kVA_Board_ToggleFPSPig        = 0x101846eacULL;
 
-static const uintptr_t kVA_RC_SetTimeScale         = 0x101b66a58ULL;
-static const uintptr_t kVA_RC_NextWave             = 0x101b66b34ULL;
-static const uintptr_t kVA_RC_UnlockAllLevels      = 0x101b679fcULL;
+static const uintptr_t kVA_RC_SetTimeScale           = 0x101b66a58ULL;
+static const uintptr_t kVA_RC_NextWave               = 0x101b66b34ULL;
+static const uintptr_t kVA_RC_UnlockAllLevels        = 0x101b679fcULL;
 
-static const uintptr_t kVA_ProfileMgr_GetInstance  = 0x100041324ULL;
-static const uintptr_t kVA_ProfileMgr_GetActive    = 0x1019a846cULL;
-static const uintptr_t kVA_Profile_GetCoins        = 0x101967510ULL;
-static const uintptr_t kVA_Profile_SetCoins        = 0x101967488ULL;
-static const uintptr_t kVA_Profile_GetGems         = 0x10195a0b8ULL;
-static const uintptr_t kVA_Profile_SetGems         = 0x10195a0f0ULL;
-static const uintptr_t kVA_Profile_SaveCurrent     = 0x101972e8cULL;
+static const uintptr_t kVA_ProfileMgr_GetInstance    = 0x100041324ULL;
+static const uintptr_t kVA_ProfileMgr_GetActive      = 0x1019a846cULL;
+static const uintptr_t kVA_Profile_GetCoins          = 0x101967510ULL;
+static const uintptr_t kVA_Profile_SetCoins          = 0x101967488ULL;
+static const uintptr_t kVA_Profile_GetGems           = 0x10195a0b8ULL;
+static const uintptr_t kVA_Profile_SetGems           = 0x10195a0f0ULL;
+static const uintptr_t kVA_Profile_SetGiveGems       = 0x10195a6dcULL;
+static const uintptr_t kVA_Profile_SetRechargeGems   = 0x10195ad30ULL;
+static const uintptr_t kVA_Profile_SaveCurrent       = 0x101972e8cULL;
 
 // 全局状态
 static intptr_t gSlide = 0;
@@ -83,13 +92,43 @@ static inline uint32_t pvz2_ror32(uint32_t val, uint32_t shift) {
 static inline const char *pvz2_libcxx_string_cstr(const void *std_str) {
     if (!std_str) return "";
     const uint8_t *raw = (const uint8_t *)std_str;
-    // libc++ arm64 SSO: byte[23] 最高位为 0 表示短字符串内联在 raw[0..22]
+    // Apple libc++ arm64 SSO: byte[23] bit7 == 0 表示短字符串内联在 raw[0..22]
     if ((raw[23] & 0x80u) == 0) {
         return (const char *)raw;
     }
     const char *heapPtr = *(const char * const *)raw;
     return heapPtr ? heapPtr : "";
 }
+
+typedef struct {
+    PvZ2CheatFlags flag;
+    const char *key;
+} PvZ2CheatMapping;
+
+static const PvZ2CheatMapping kCheatMappings[] = {
+    { PvZ2CheatFlagFreePlanting,           "FreePlanting" },
+    { PvZ2CheatFlagUnlimitedPlantfood,     "UnlimitedPlantfood" },
+    { PvZ2CheatFlagInvinciblePlants,       "InvinciblePlants" },
+    { PvZ2CheatFlagPlantfoodZombies,       "PlantfoodZombies" },
+    { PvZ2CheatFlagSetPlantLevel5,         "SetPlantLevel5" },
+    { PvZ2CheatFlagSetPlantAvatar,         "SetPlantAvatar" },
+    { PvZ2CheatFlagFreezeBoardTimer,       "FreezeBoardTimer" },
+    { PvZ2CheatFlagHealthBars,             "HealthBars" },
+    { PvZ2CheatFlagPopUpDisabled,          "PopUpDisabled" },
+    { PvZ2CheatFlagEasyAdventure,          "EasyAdventure" },
+    { PvZ2CheatFlagFastMotion,             "FastMotion" },
+    { PvZ2CheatFlagForceFinishEndlessWave, "ForceFinishEndlessWave" },
+    { PvZ2CheatFlagSouDaCheMaxStability,   "SouDaCheMaxStability" },
+    { PvZ2CheatFlagSouDaCheNoConsumeCard,  "SouDaCheNoConsumeCard" },
+    { PvZ2CheatFlagPennyClassroomCheat,    "PennyClassroomCheat" },
+    { PvZ2CheatFlagAutoUnlockMode,         "AutoUnlockMode" },
+    { PvZ2CheatFlagAutoClearMode,          "AutoClearMode" },
+    { PvZ2CheatFlagAutoHardClearMode,      "AutoHardClearMode" },
+    { PvZ2CheatFlagAutoStarMode,           "AutoStarMode" },
+    { PvZ2CheatFlagToggleZombossUnlocked,  "ToggleZombossUnlocked" },
+    { PvZ2CheatFlagFakeLottery,            "FakeLottery" },
+    { PvZ2CheatFlagLeftSideCheatUI,        "LeftSideCheatUI" },
+};
 
 // 静态跳板回调：由 PvZ2 0x10123aa64 -> 0x10583bf00 尾调用进入
 static int pvz2_cheat_bridge_callback(void *mgr, const void *std_str) {
@@ -108,32 +147,11 @@ static int pvz2_cheat_bridge_callback(void *mgr, const void *std_str) {
         return 0;
     }
 
-    if ((flags & PvZ2CheatFlagFreePlanting) && strcmp(name, "FreePlanting") == 0) {
-        return 1;
-    }
-    if ((flags & PvZ2CheatFlagUnlimitedPlantfood) && strcmp(name, "UnlimitedPlantfood") == 0) {
-        return 1;
-    }
-    if ((flags & PvZ2CheatFlagInvinciblePlants) && strcmp(name, "InvinciblePlants") == 0) {
-        return 1;
-    }
-    if ((flags & PvZ2CheatFlagPlantfoodZombies) && strcmp(name, "PlantfoodZombies") == 0) {
-        return 1;
-    }
-    if ((flags & PvZ2CheatFlagSetPlantLevel5) && strcmp(name, "SetPlantLevel5") == 0) {
-        return 1;
-    }
-    if ((flags & PvZ2CheatFlagSetPlantAvatar) && strcmp(name, "SetPlantAvatar") == 0) {
-        return 1;
-    }
-    if ((flags & PvZ2CheatFlagFreezeBoardTimer) && strcmp(name, "FreezeBoardTimer") == 0) {
-        return 1;
-    }
-    if ((flags & PvZ2CheatFlagHealthBars) && strcmp(name, "HealthBars") == 0) {
-        return 1;
-    }
-    if ((flags & PvZ2CheatFlagPopUpDisabled) && strcmp(name, "PopUpDisabled") == 0) {
-        return 1;
+    const size_t count = sizeof(kCheatMappings) / sizeof(kCheatMappings[0]);
+    for (size_t i = 0; i < count; i++) {
+        if ((flags & kCheatMappings[i].flag) && strcmp(name, kCheatMappings[i].key) == 0) {
+            return 1;
+        }
     }
     return 0;
 }
@@ -151,6 +169,18 @@ static void *pvz2_get_active_profile(void) {
     if (!mgr) return NULL;
     void *(*fnGetActive)(void *) = (void *(*)(void *))pvz2_ptr(kVA_ProfileMgr_GetActive);
     return fnGetActive(mgr);
+}
+
+static uint8_t *pvz2_get_battle_order_mgr(void) {
+    void **ppMgr = (void **)pvz2_ptr(kVA_gBattleOrderMgr);
+    if (!ppMgr || !*ppMgr) return NULL;
+    return (uint8_t *)(*ppMgr);
+}
+
+static uint8_t *pvz2_get_pvp_pass_mgr(void) {
+    void **ppMgr = (void **)pvz2_ptr(kVA_gNewPVPBattlePassMgr);
+    if (!ppMgr || !*ppMgr) return NULL;
+    return (uint8_t *)(*ppMgr);
 }
 
 static void pvz2_tick_maintain_sun(void) {
@@ -178,7 +208,6 @@ void pvz2_engine_init(void) {
         void **slot = (void **)pvz2_ptr(kVA_CheatBridgeSlot);
         *slot = (void *)&pvz2_cheat_bridge_callback;
         gCheatBridgeActive = YES;
-        // 确保 CheatManager 单例已初始化，避免首次查询前为空
         void *(*fnGetCheatMgr)(void) = (void *(*)(void))pvz2_ptr(kVA_CheatManager_GetInst);
         (void)fnGetCheatMgr();
     } else {
@@ -219,6 +248,8 @@ void pvz2_engine_set_all_cheat_flags(PvZ2CheatFlags flags) {
     [ud setInteger:(NSInteger)flags forKey:kPvZ2ModCheatFlagsKey];
     [ud synchronize];
 }
+
+#pragma mark - 局内战斗
 
 BOOL pvz2_engine_in_board(void) {
     return pvz2_get_board() != NULL;
@@ -337,6 +368,116 @@ BOOL pvz2_engine_toggle_fps(void) {
     return YES;
 }
 
+#pragma mark - 战令 / 通行证 / 月卡特权
+
+PvZ2PassStatus pvz2_engine_get_battle_order_status(void) {
+    PvZ2PassStatus st = {0};
+    uint8_t *mgr = pvz2_get_battle_order_mgr();
+    if (!mgr) return st;
+    st.available     = YES;
+    st.level         = *(const int32_t *)(mgr + 0x19c); // plevel
+    st.exp           = *(const int32_t *)(mgr + 0x1a0); // ev
+    st.points        = *(const int32_t *)(mgr + 0x1a4); // pn
+    st.isPrivilege   = *(const int32_t *)(mgr + 0x1a8); // is_privilege
+    st.seckillGem    = *(const int32_t *)(mgr + 0x280); // seckill_gem
+    st.privilegeRank = *(const int32_t *)(mgr + 0x284); // privilege_rank
+    return st;
+}
+
+BOOL pvz2_engine_set_battle_order_level(int32_t level) {
+    uint8_t *mgr = pvz2_get_battle_order_mgr();
+    if (!mgr) return NO;
+    if (level < 0) level = 0;
+    if (level > 999) level = 999;
+    *(int32_t *)(mgr + 0x19c) = level;       // plevel
+    *(int32_t *)(mgr + 0x1a0) = level * 100; // ev
+    return YES;
+}
+
+BOOL pvz2_engine_set_battle_order_privilege(BOOL enabled) {
+    uint8_t *mgr = pvz2_get_battle_order_mgr();
+    if (!mgr) return NO;
+    *(int32_t *)(mgr + 0x1a8) = enabled ? 1 : 0; // is_privilege
+    *(int32_t *)(mgr + 0x284) = enabled ? 2 : 0; // privilege_rank
+    if (enabled) {
+        *(int32_t *)(mgr + 0x280) = 0;           // seckill_gem -> 0
+    }
+    return YES;
+}
+
+BOOL pvz2_engine_max_battle_order(void) {
+    uint8_t *mgr = pvz2_get_battle_order_mgr();
+    if (!mgr) return NO;
+    *(int32_t *)(mgr + 0x19c) = 100;    // plevel
+    *(int32_t *)(mgr + 0x1a0) = 999999; // ev
+    *(int32_t *)(mgr + 0x1a4) = 99999;  // pn
+    *(int32_t *)(mgr + 0x1a8) = 1;      // is_privilege
+    *(int32_t *)(mgr + 0x228) = 100;    // pln
+    *(int32_t *)(mgr + 0x280) = 0;      // seckill_gem
+    *(int32_t *)(mgr + 0x284) = 2;      // privilege_rank
+    return YES;
+}
+
+PvZ2PassStatus pvz2_engine_get_pvp_pass_status(void) {
+    PvZ2PassStatus st = {0};
+    uint8_t *mgr = pvz2_get_pvp_pass_mgr();
+    if (!mgr) return st;
+    st.available   = YES;
+    st.level       = *(const int32_t *)(mgr + 0x194); // plevel
+    st.exp         = *(const int32_t *)(mgr + 0x198); // ev
+    st.points      = *(const int32_t *)(mgr + 0x19c); // pn
+    st.isPrivilege = *(const int32_t *)(mgr + 0x1a0); // is_privilege
+    return st;
+}
+
+BOOL pvz2_engine_set_pvp_pass_level(int32_t level) {
+    uint8_t *mgr = pvz2_get_pvp_pass_mgr();
+    if (!mgr) return NO;
+    if (level < 0) level = 0;
+    if (level > 999) level = 999;
+    *(int32_t *)(mgr + 0x194) = level;
+    *(int32_t *)(mgr + 0x198) = level * 100;
+    return YES;
+}
+
+BOOL pvz2_engine_set_pvp_pass_privilege(BOOL enabled) {
+    uint8_t *mgr = pvz2_get_pvp_pass_mgr();
+    if (!mgr) return NO;
+    *(int32_t *)(mgr + 0x1a0) = enabled ? 1 : 0;
+    return YES;
+}
+
+BOOL pvz2_engine_max_pvp_pass(void) {
+    uint8_t *mgr = pvz2_get_pvp_pass_mgr();
+    if (!mgr) return NO;
+    *(int32_t *)(mgr + 0x194) = 100;
+    *(int32_t *)(mgr + 0x198) = 999999;
+    *(int32_t *)(mgr + 0x19c) = 99999;
+    *(int32_t *)(mgr + 0x1a0) = 1;
+    return YES;
+}
+
+uint32_t pvz2_engine_get_privilege_mask(void) {
+    void *profile = pvz2_get_active_profile();
+    if (!profile) return 0;
+    return *(const uint32_t *)((const uint8_t *)profile + 0x183c);
+}
+
+BOOL pvz2_engine_set_privilege_bits(uint32_t bits, BOOL enabled) {
+    void *profile = pvz2_get_active_profile();
+    if (!profile) return NO;
+    uint32_t *pMask = (uint32_t *)((uint8_t *)profile + 0x183c);
+    if (enabled) {
+        *pMask |= bits;
+    } else {
+        *pMask &= ~bits;
+    }
+    pvz2_engine_save_profile();
+    return YES;
+}
+
+#pragma mark - 货币与存档
+
 BOOL pvz2_engine_has_profile(void) {
     return pvz2_get_active_profile() != NULL;
 }
@@ -373,6 +514,28 @@ BOOL pvz2_engine_set_gems(int32_t gems) {
     if (gems > 99999999) gems = 99999999;
     void (*fnSetGems)(void *, int32_t) = (void (*)(void *, int32_t))pvz2_ptr(kVA_Profile_SetGems);
     fnSetGems(profile, gems);
+    pvz2_engine_save_profile();
+    return YES;
+}
+
+BOOL pvz2_engine_set_recharge_gems(int32_t gems) {
+    void *profile = pvz2_get_active_profile();
+    if (!profile) return NO;
+    if (gems < 0) gems = 0;
+    if (gems > 99999999) gems = 99999999;
+    void (*fnSetRech)(void *, int32_t) = (void (*)(void *, int32_t))pvz2_ptr(kVA_Profile_SetRechargeGems);
+    fnSetRech(profile, gems);
+    pvz2_engine_save_profile();
+    return YES;
+}
+
+BOOL pvz2_engine_set_give_gems(int32_t gems) {
+    void *profile = pvz2_get_active_profile();
+    if (!profile) return NO;
+    if (gems < 0) gems = 0;
+    if (gems > 99999999) gems = 99999999;
+    void (*fnSetGive)(void *, int32_t) = (void (*)(void *, int32_t))pvz2_ptr(kVA_Profile_SetGiveGems);
+    fnSetGive(profile, gems);
     pvz2_engine_save_profile();
     return YES;
 }

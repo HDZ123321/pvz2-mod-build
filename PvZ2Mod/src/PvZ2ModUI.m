@@ -1,6 +1,6 @@
 //
 // PvZ2ModUI.m
-// 植物大战僵尸2 国服 v4.3.3 吸边悬浮球与三分页控制面板
+// 植物大战僵尸2 国服 v4.3.3 吸边悬浮球与四分页全家桶控制面板 v2.0
 //
 
 #import "PvZ2ModEngine.h"
@@ -44,9 +44,13 @@ static UIWindow *pvz2_active_key_window(void) {
 // 局内控件引用
 @property (nonatomic, strong) UITextField *tfSun;
 @property (nonatomic, strong) UISegmentedControl *speedControl;
+// 通行证控件引用
+@property (nonatomic, strong) UITextField *tfBOLevel;
+@property (nonatomic, strong) UITextField *tfPVPLevel;
 // 货币控件引用
 @property (nonatomic, strong) UITextField *tfCoins;
 @property (nonatomic, strong) UITextField *tfGems;
+@property (nonatomic, strong) UITextField *tfRechargeGems;
 @end
 
 @implementation PvZ2ModOverlay
@@ -205,8 +209,8 @@ static UIWindow *pvz2_active_key_window(void) {
     [overlay addGestureRecognizer:bgTap];
 
     BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
-    CGFloat cardW = MIN(isPad ? 460.0 : 410.0, win.bounds.size.width - 28.0);
-    CGFloat cardH = MIN(win.bounds.size.height - 24.0, isPad ? 520.0 : 350.0);
+    CGFloat cardW = MIN(isPad ? 480.0 : 426.0, win.bounds.size.width - 24.0);
+    CGFloat cardH = MIN(win.bounds.size.height - 22.0, isPad ? 560.0 : 356.0);
 
     UIView *card = [[UIView alloc] init];
     card.translatesAutoresizingMaskIntoConstraints = NO;
@@ -231,8 +235,8 @@ static UIWindow *pvz2_active_key_window(void) {
 
     UILabel *title = [[UILabel alloc] init];
     title.translatesAutoresizingMaskIntoConstraints = NO;
-    title.text = @"PvZ2 4.3.3 修改悬浮助手";
-    title.font = [UIFont boldSystemFontOfSize:15.5];
+    title.text = @"PvZ2 4.3.3 全家桶悬浮助手 v2.0";
+    title.font = [UIFont boldSystemFontOfSize:15.0];
     title.textColor = [UIColor colorWithRed:1.0 green:0.88 blue:0.30 alpha:1.0];
     [header addSubview:title];
 
@@ -244,8 +248,8 @@ static UIWindow *pvz2_active_key_window(void) {
     [closeBtn addTarget:self action:@selector(dismissPanel) forControlEvents:UIControlEventTouchUpInside];
     [header addSubview:closeBtn];
 
-    // 三分页切换条
-    UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"局内战斗", @"强化开关", @"货币存档"]];
+    // 四分页切换条
+    UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"局内战斗", @"强化开关", @"通行证/特权", @"货币存档"]];
     seg.translatesAutoresizingMaskIntoConstraints = NO;
     seg.selectedSegmentIndex = self.selectedTab;
     seg.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
@@ -253,10 +257,10 @@ static UIWindow *pvz2_active_key_window(void) {
         seg.selectedSegmentTintColor = [UIColor colorWithRed:0.20 green:0.66 blue:0.32 alpha:1.0];
     }
     [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.85 alpha:1.0],
-                                  NSFontAttributeName: [UIFont boldSystemFontOfSize:12.5]}
+                                  NSFontAttributeName: [UIFont boldSystemFontOfSize:11.5]}
                        forState:UIControlStateNormal];
     [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor],
-                                  NSFontAttributeName: [UIFont boldSystemFontOfSize:12.5]}
+                                  NSFontAttributeName: [UIFont boldSystemFontOfSize:11.5]}
                        forState:UIControlStateSelected];
     [seg addTarget:self action:@selector(onTabChanged:) forControlEvents:UIControlEventValueChanged];
     self.tabControl = seg;
@@ -298,8 +302,8 @@ static UIWindow *pvz2_active_key_window(void) {
         [closeBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
 
         [seg.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:8],
-        [seg.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
-        [seg.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
+        [seg.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
+        [seg.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12],
         [seg.heightAnchor constraintEqualToConstant:30],
 
         [st.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-8],
@@ -332,8 +336,11 @@ static UIWindow *pvz2_active_key_window(void) {
     self.overlayView = nil;
     self.contentStack = nil;
     self.tfSun = nil;
+    self.tfBOLevel = nil;
+    self.tfPVPLevel = nil;
     self.tfCoins = nil;
     self.tfGems = nil;
+    self.tfRechargeGems = nil;
 }
 
 - (void)onTapBackground:(UITapGestureRecognizer *)tap {
@@ -351,22 +358,41 @@ static UIWindow *pvz2_active_key_window(void) {
     [self rebuildTabContent];
 }
 
-- (void)setStatus:(NSString *)msg isError:(BOOL)isError {
-    self.statusLabel.text = msg;
+- (void)setStatus:(NSString *)text isError:(BOOL)isError {
+    if (!self.statusLabel) return;
+    self.statusLabel.text = text;
     self.statusLabel.textColor = isError
         ? [UIColor colorWithRed:1.0 green:0.55 blue:0.45 alpha:1.0]
         : [UIColor colorWithRed:0.55 green:0.94 blue:0.65 alpha:1.0];
 }
 
-#pragma mark - 通用组件构建
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    return YES;
+}
+
+#pragma mark - 通用控件构造器
+
+- (UILabel *)makeSectionHeader:(NSString *)text {
+    UILabel *lbl = [[UILabel alloc] init];
+    lbl.translatesAutoresizingMaskIntoConstraints = NO;
+    lbl.text = [NSString stringWithFormat:@"  %@", text];
+    lbl.font = [UIFont boldSystemFontOfSize:11.5];
+    lbl.textColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.35 alpha:1.0];
+    lbl.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
+    lbl.layer.cornerRadius = 5;
+    lbl.clipsToBounds = YES;
+    [lbl.heightAnchor constraintEqualToConstant:22].active = YES;
+    return lbl;
+}
 
 - (UIView *)buildInputRow:(NSString *)labelText
-                fieldOut:(UITextField * __strong *)outTF
-                    value:(NSString *)valText
-                  btn1Txt:(NSString *)b1Txt
-                  btn1Tag:(NSInteger)b1Tag
-                  btn2Txt:(NSString *)b2Txt
-                  btn2Tag:(NSInteger)b2Tag
+                 fieldOut:(UITextField * __strong *)fieldOut
+                    value:(NSString *)val
+                  btn1Txt:(NSString *)btn1Txt
+                  btn1Tag:(NSInteger)btn1Tag
+                  btn2Txt:(NSString *)btn2Txt
+                  btn2Tag:(NSInteger)btn2Tag
                   enabled:(BOOL)enabled {
     UIView *row = [[UIView alloc] init];
     row.translatesAutoresizingMaskIntoConstraints = NO;
@@ -374,28 +400,28 @@ static UIWindow *pvz2_active_key_window(void) {
     UILabel *lbl = [[UILabel alloc] init];
     lbl.translatesAutoresizingMaskIntoConstraints = NO;
     lbl.text = labelText;
-    lbl.font = [UIFont boldSystemFontOfSize:13];
-    lbl.textColor = enabled ? [UIColor whiteColor] : [UIColor colorWithWhite:0.55 alpha:1.0];
+    lbl.font = [UIFont boldSystemFontOfSize:12.5];
+    lbl.textColor = [UIColor whiteColor];
     [row addSubview:lbl];
 
     UITextField *tf = [[UITextField alloc] init];
     tf.translatesAutoresizingMaskIntoConstraints = NO;
-    tf.backgroundColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 0.12 : 0.05];
-    tf.textColor = enabled ? [UIColor colorWithRed:1.0 green:0.92 blue:0.48 alpha:1.0] : [UIColor colorWithWhite:0.5 alpha:1.0];
-    tf.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium];
-    tf.layer.cornerRadius = 6;
-    tf.keyboardType = UIKeyboardTypeNumberPad;
-    tf.textAlignment = NSTextAlignmentRight;
-    tf.rightView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 1)];
-    tf.rightViewMode = UITextFieldViewModeAlways;
-    tf.text = valText;
+    tf.text = val;
     tf.enabled = enabled;
+    tf.keyboardType = UIKeyboardTypeNumberPad;
+    tf.returnKeyType = UIReturnKeyDone;
     tf.delegate = self;
+    tf.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    tf.textColor = enabled ? [UIColor whiteColor] : [UIColor colorWithWhite:0.55 alpha:1.0];
+    tf.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    tf.layer.cornerRadius = 6;
+    tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 1)];
+    tf.leftViewMode = UITextFieldViewModeAlways;
     [row addSubview:tf];
-    if (outTF) *outTF = tf;
+    if (fieldOut) *fieldOut = tf;
 
-    UIButton *b1 = [self makeMiniButton:b1Txt tag:b1Tag bg:[UIColor colorWithRed:0.20 green:0.64 blue:0.34 alpha:1.0] fg:[UIColor whiteColor] enabled:enabled];
-    UIButton *b2 = [self makeMiniButton:b2Txt tag:b2Tag bg:[UIColor colorWithRed:1.0 green:0.82 blue:0.24 alpha:1.0] fg:[UIColor colorWithRed:0.10 green:0.12 blue:0.14 alpha:1.0] enabled:enabled];
+    UIButton *b1 = [self makeSmallButton:btn1Txt tag:btn1Tag bg:[UIColor colorWithRed:0.20 green:0.65 blue:0.36 alpha:1.0] fg:[UIColor whiteColor] enabled:enabled];
+    UIButton *b2 = [self makeSmallButton:btn2Txt tag:btn2Tag bg:[UIColor colorWithRed:0.24 green:0.50 blue:0.84 alpha:1.0] fg:[UIColor whiteColor] enabled:enabled];
     [row addSubview:b1];
     [row addSubview:b2];
 
@@ -403,36 +429,36 @@ static UIWindow *pvz2_active_key_window(void) {
         [row.heightAnchor constraintEqualToConstant:34],
         [lbl.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
         [lbl.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [lbl.widthAnchor constraintEqualToConstant:64],
+        [lbl.widthAnchor constraintEqualToConstant:66],
 
         [b2.trailingAnchor constraintEqualToAnchor:row.trailingAnchor],
         [b2.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [b2.widthAnchor constraintEqualToConstant:58],
-        [b2.heightAnchor constraintEqualToConstant:28],
+        [b2.widthAnchor constraintEqualToConstant:62],
+        [b2.heightAnchor constraintEqualToConstant:29],
 
         [b1.trailingAnchor constraintEqualToAnchor:b2.leadingAnchor constant:-6],
         [b1.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [b1.widthAnchor constraintEqualToConstant:58],
-        [b1.heightAnchor constraintEqualToConstant:28],
+        [b1.widthAnchor constraintEqualToConstant:52],
+        [b1.heightAnchor constraintEqualToConstant:29],
 
         [tf.leadingAnchor constraintEqualToAnchor:lbl.trailingAnchor constant:6],
         [tf.trailingAnchor constraintEqualToAnchor:b1.leadingAnchor constant:-6],
         [tf.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [tf.heightAnchor constraintEqualToConstant:28],
+        [tf.heightAnchor constraintEqualToConstant:29],
     ]];
     return row;
 }
 
-- (UIButton *)makeMiniButton:(NSString *)title tag:(NSInteger)tag bg:(UIColor *)bg fg:(UIColor *)fg enabled:(BOOL)enabled {
+- (UIButton *)makeSmallButton:(NSString *)title tag:(NSInteger)tag bg:(UIColor *)bg fg:(UIColor *)fg enabled:(BOOL)enabled {
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
     btn.translatesAutoresizingMaskIntoConstraints = NO;
-    [btn setTitle:title forState:UIControlStateNormal];
-    [btn setTitleColor:enabled ? fg : [UIColor colorWithWhite:0.65 alpha:1.0] forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-    btn.backgroundColor = enabled ? bg : [UIColor colorWithWhite:0.28 alpha:1.0];
-    btn.layer.cornerRadius = 6;
     btn.tag = tag;
     btn.enabled = enabled;
+    [btn setTitle:title forState:UIControlStateNormal];
+    [btn setTitleColor:fg forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+    btn.backgroundColor = enabled ? bg : [UIColor colorWithWhite:0.25 alpha:0.65];
+    btn.layer.cornerRadius = 6;
     [btn addTarget:self action:@selector(onTapAction:) forControlEvents:UIControlEventTouchUpInside];
     return btn;
 }
@@ -440,13 +466,13 @@ static UIWindow *pvz2_active_key_window(void) {
 - (UIButton *)makeWideButton:(NSString *)title tag:(NSInteger)tag bg:(UIColor *)bg fg:(UIColor *)fg enabled:(BOOL)enabled {
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
     btn.translatesAutoresizingMaskIntoConstraints = NO;
-    [btn setTitle:title forState:UIControlStateNormal];
-    [btn setTitleColor:enabled ? fg : [UIColor colorWithWhite:0.65 alpha:1.0] forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont boldSystemFontOfSize:12.5];
-    btn.backgroundColor = enabled ? bg : [UIColor colorWithWhite:0.25 alpha:1.0];
-    btn.layer.cornerRadius = 8;
     btn.tag = tag;
     btn.enabled = enabled;
+    [btn setTitle:title forState:UIControlStateNormal];
+    [btn setTitleColor:fg forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont boldSystemFontOfSize:12.5];
+    btn.backgroundColor = enabled ? bg : [UIColor colorWithWhite:0.25 alpha:0.65];
+    btn.layer.cornerRadius = 7;
     [btn addTarget:self action:@selector(onTapAction:) forControlEvents:UIControlEventTouchUpInside];
     return btn;
 }
@@ -463,7 +489,7 @@ static UIWindow *pvz2_active_key_window(void) {
     UILabel *lbl = [[UILabel alloc] init];
     lbl.translatesAutoresizingMaskIntoConstraints = NO;
     lbl.text = subtitle.length ? [NSString stringWithFormat:@"%@  ·  %@", title, subtitle] : title;
-    lbl.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    lbl.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
     lbl.textColor = enabled ? [UIColor colorWithWhite:0.93 alpha:1.0] : [UIColor colorWithWhite:0.52 alpha:1.0];
     [row addSubview:lbl];
 
@@ -473,12 +499,12 @@ static UIWindow *pvz2_active_key_window(void) {
     sw.enabled = enabled;
     sw.tag = tag;
     sw.onTintColor = [UIColor colorWithRed:0.24 green:0.78 blue:0.42 alpha:1.0];
-    sw.transform = CGAffineTransformMakeScale(0.82, 0.82);
+    sw.transform = CGAffineTransformMakeScale(0.80, 0.80);
     [sw addTarget:self action:action forControlEvents:UIControlEventValueChanged];
     [row addSubview:sw];
 
     [NSLayoutConstraint activateConstraints:@[
-        [row.heightAnchor constraintEqualToConstant:30],
+        [row.heightAnchor constraintEqualToConstant:29],
         [lbl.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
         [lbl.trailingAnchor constraintLessThanOrEqualToAnchor:sw.leadingAnchor constant:-6],
         [lbl.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
@@ -498,7 +524,7 @@ static UIWindow *pvz2_active_key_window(void) {
     return h;
 }
 
-#pragma mark - 三分页内容渲染
+#pragma mark - 四分页内容渲染
 
 - (void)rebuildTabContent {
     for (UIView *v in [self.contentStack.arrangedSubviews copy]) {
@@ -510,6 +536,8 @@ static UIWindow *pvz2_active_key_window(void) {
         [self buildBattleTab];
     } else if (self.selectedTab == 1) {
         [self buildCheatTab];
+    } else if (self.selectedTab == 2) {
+        [self buildPassTab];
     } else {
         [self buildCurrencyTab];
     }
@@ -548,11 +576,11 @@ static UIWindow *pvz2_active_key_window(void) {
     UILabel *sLbl = [[UILabel alloc] init];
     sLbl.translatesAutoresizingMaskIntoConstraints = NO;
     sLbl.text = @"全局变速";
-    sLbl.font = [UIFont boldSystemFontOfSize:13];
+    sLbl.font = [UIFont boldSystemFontOfSize:12.5];
     sLbl.textColor = [UIColor whiteColor];
     [speedWrap addSubview:sLbl];
 
-    UISegmentedControl *spd = [[UISegmentedControl alloc] initWithItems:@[@"0.5x", @"1x", @"2x", @"3x", @"5x"]];
+    UISegmentedControl *spd = [[UISegmentedControl alloc] initWithItems:@[@"0.5x", @"1x", @"2x", @"3x", @"5x", @"8x"]];
     spd.translatesAutoresizingMaskIntoConstraints = NO;
     float curScale = pvz2_engine_get_time_scale();
     NSInteger idx = 1;
@@ -560,14 +588,15 @@ static UIWindow *pvz2_active_key_window(void) {
     else if (curScale < 1.5f) idx = 1;
     else if (curScale < 2.5f) idx = 2;
     else if (curScale < 4.0f) idx = 3;
-    else idx = 4;
+    else if (curScale < 6.5f) idx = 4;
+    else idx = 5;
     spd.selectedSegmentIndex = idx;
     spd.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
     if (@available(iOS 13.0, *)) {
         spd.selectedSegmentTintColor = [UIColor colorWithRed:0.95 green:0.65 blue:0.15 alpha:1.0];
     }
     [spd setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor],
-                                  NSFontAttributeName: [UIFont boldSystemFontOfSize:12]}
+                                  NSFontAttributeName: [UIFont boldSystemFontOfSize:11.5]}
                        forState:UIControlStateNormal];
     [spd addTarget:self action:@selector(onSpeedChanged:) forControlEvents:UIControlEventValueChanged];
     self.speedControl = spd;
@@ -577,7 +606,7 @@ static UIWindow *pvz2_active_key_window(void) {
         [speedWrap.heightAnchor constraintEqualToConstant:32],
         [sLbl.leadingAnchor constraintEqualToAnchor:speedWrap.leadingAnchor],
         [sLbl.centerYAnchor constraintEqualToAnchor:speedWrap.centerYAnchor],
-        [sLbl.widthAnchor constraintEqualToConstant:64],
+        [sLbl.widthAnchor constraintEqualToConstant:62],
         [spd.leadingAnchor constraintEqualToAnchor:sLbl.trailingAnchor constant:6],
         [spd.trailingAnchor constraintEqualToAnchor:speedWrap.trailingAnchor],
         [spd.centerYAnchor constraintEqualToAnchor:speedWrap.centerYAnchor],
@@ -585,7 +614,6 @@ static UIWindow *pvz2_active_key_window(void) {
     ]];
     [self.contentStack addArrangedSubview:speedWrap];
 
-    // 核心战斗快捷按钮
     UIButton *bKill = [self makeWideButton:@"一键清屏秒杀僵尸" tag:103 bg:[UIColor colorWithRed:0.85 green:0.25 blue:0.25 alpha:1.0] fg:[UIColor whiteColor] enabled:inBoard];
     UIButton *bPF   = [self makeWideButton:@"全场植物集体大招" tag:104 bg:[UIColor colorWithRed:0.18 green:0.66 blue:0.38 alpha:1.0] fg:[UIColor whiteColor] enabled:inBoard];
     [self.contentStack addArrangedSubview:[self makeButtonPair:bKill right:bPF]];
@@ -609,7 +637,7 @@ static UIWindow *pvz2_active_key_window(void) {
     banner.translatesAutoresizingMaskIntoConstraints = NO;
     [banner.heightAnchor constraintEqualToConstant:24].active = YES;
     if (bridgeOK) {
-        banner.text = @"内置强化引擎桥接：已激活（即时生效，自动保存）";
+        banner.text = @"内置强化引擎桥接：已激活（22 项原生开关即时生效）";
         banner.backgroundColor = [UIColor colorWithRed:0.14 green:0.45 blue:0.24 alpha:0.65];
         banner.textColor = [UIColor colorWithRed:0.70 green:1.0 blue:0.78 alpha:1.0];
     } else {
@@ -619,11 +647,17 @@ static UIWindow *pvz2_active_key_window(void) {
     }
     [self.contentStack addArrangedSubview:banner];
 
+    UIButton *bAllOn  = [self makeWideButton:@"推荐战斗一键全开" tag:301 bg:[UIColor colorWithRed:0.18 green:0.66 blue:0.38 alpha:1.0] fg:[UIColor whiteColor] enabled:bridgeOK];
+    UIButton *bAllOff = [self makeWideButton:@"全部关闭" tag:302 bg:[UIColor colorWithRed:0.38 green:0.38 blue:0.42 alpha:1.0] fg:[UIColor whiteColor] enabled:bridgeOK];
+    [self.contentStack addArrangedSubview:[self makeButtonPair:bAllOn right:bAllOff]];
+
+    [self.contentStack addArrangedSubview:[self makeSectionHeader:@"核心战斗强化"]];
+
     struct {
         const char *title;
         const char *sub;
         PvZ2CheatFlags flag;
-    } items[] = {
+    } combatItems[] = {
         {"0阳光 + 无冷却种植",  "FreePlanting",       PvZ2CheatFlagFreePlanting},
         {"无限能量豆",          "UnlimitedPlantfood", PvZ2CheatFlagUnlimitedPlantfood},
         {"植物无敌",            "InvinciblePlants",   PvZ2CheatFlagInvinciblePlants},
@@ -632,24 +666,122 @@ static UIWindow *pvz2_active_key_window(void) {
         {"全植物装扮生效",      "SetPlantAvatar",     PvZ2CheatFlagSetPlantAvatar},
         {"冻结关卡计时器",      "FreezeBoardTimer",   PvZ2CheatFlagFreezeBoardTimer},
         {"显示全屏血条",        "HealthBars",         PvZ2CheatFlagHealthBars},
-        {"屏蔽干扰弹窗",        "PopUpDisabled",      PvZ2CheatFlagPopUpDisabled},
+        {"简单冒险模式",        "EasyAdventure",      PvZ2CheatFlagEasyAdventure},
+        {"官方极速动画",        "FastMotion",         PvZ2CheatFlagFastMotion},
     };
-
-    for (size_t i = 0; i < sizeof(items)/sizeof(items[0]); i++) {
-        BOOL on = (flags & items[i].flag) != 0;
-        [self.contentStack addArrangedSubview:[self buildSwitchRow:[NSString stringWithUTF8String:items[i].title]
-                                                          subtitle:[NSString stringWithUTF8String:items[i].sub]
+    for (size_t i = 0; i < sizeof(combatItems)/sizeof(combatItems[0]); i++) {
+        BOOL on = (flags & combatItems[i].flag) != 0;
+        [self.contentStack addArrangedSubview:[self buildSwitchRow:[NSString stringWithUTF8String:combatItems[i].title]
+                                                          subtitle:[NSString stringWithUTF8String:combatItems[i].sub]
                                                               isOn:on
-                                                               tag:(NSInteger)items[i].flag
+                                                               tag:(NSInteger)combatItems[i].flag
                                                             action:@selector(onToggleCheatFlag:)
                                                            enabled:bridgeOK]];
     }
 
-    UIButton *bAllOn  = [self makeWideButton:@"推荐强化一键全开" tag:301 bg:[UIColor colorWithRed:0.18 green:0.66 blue:0.38 alpha:1.0] fg:[UIColor whiteColor] enabled:bridgeOK];
-    UIButton *bAllOff = [self makeWideButton:@"全部关闭" tag:302 bg:[UIColor colorWithRed:0.38 green:0.38 blue:0.42 alpha:1.0] fg:[UIColor whiteColor] enabled:bridgeOK];
-    [self.contentStack addArrangedSubview:[self makeButtonPair:bAllOn right:bAllOff]];
+    [self.contentStack addArrangedSubview:[self makeSectionHeader:@"玩法与世界地图全家桶"]];
 
-    [self setStatus:bridgeOK ? @"开关实时驱动 PvZ2 原生引擎，重进游戏自动记忆" : @"当前为纯 dylib 模式，局内战斗与货币修改仍可正常使用" isError:!bridgeOK];
+    struct {
+        const char *title;
+        const char *sub;
+        PvZ2CheatFlags flag;
+    } extraItems[] = {
+        {"无尽模式快速清波",    "ForceFinishEndlessWave", PvZ2CheatFlagForceFinishEndlessWave},
+        {"秘境/搜打撤满稳定度", "SouDaCheMaxStability",   PvZ2CheatFlagSouDaCheMaxStability},
+        {"秘境/搜打撤不耗卡",   "SouDaCheNoConsumeCard",  PvZ2CheatFlagSouDaCheNoConsumeCard},
+        {"潘妮课堂作弊",        "PennyClassroomCheat",    PvZ2CheatFlagPennyClassroomCheat},
+        {"点关直接解锁",        "AutoUnlockMode",         PvZ2CheatFlagAutoUnlockMode},
+        {"点关自动普通通关",    "AutoClearMode",          PvZ2CheatFlagAutoClearMode},
+        {"点关自动困难通关",    "AutoHardClearMode",      PvZ2CheatFlagAutoHardClearMode},
+        {"点关自动满星",        "AutoStarMode",           PvZ2CheatFlagAutoStarMode},
+        {"强制解锁僵王关卡",    "ToggleZombossUnlocked",  PvZ2CheatFlagToggleZombossUnlocked},
+        {"模拟抽奖/跳过动画",   "FakeLottery",            PvZ2CheatFlagFakeLottery},
+        {"屏蔽干扰弹窗",        "PopUpDisabled",          PvZ2CheatFlagPopUpDisabled},
+        {"官方隐藏左侧调试栏",  "LeftSideCheatUI",        PvZ2CheatFlagLeftSideCheatUI},
+    };
+    for (size_t i = 0; i < sizeof(extraItems)/sizeof(extraItems[0]); i++) {
+        BOOL on = (flags & extraItems[i].flag) != 0;
+        [self.contentStack addArrangedSubview:[self buildSwitchRow:[NSString stringWithUTF8String:extraItems[i].title]
+                                                          subtitle:[NSString stringWithUTF8String:extraItems[i].sub]
+                                                              isOn:on
+                                                               tag:(NSInteger)extraItems[i].flag
+                                                            action:@selector(onToggleCheatFlag:)
+                                                           enabled:bridgeOK]];
+    }
+
+    [self setStatus:bridgeOK ? @"开关实时驱动 PvZ2 原生引擎，重进游戏自动记忆" : @"当前为纯 dylib 模式，局内战斗/通行证/货币修改仍可用" isError:!bridgeOK];
+}
+
+- (void)buildPassTab {
+    PvZ2PassStatus bo = pvz2_engine_get_battle_order_status();
+    PvZ2PassStatus pvp = pvz2_engine_get_pvp_pass_status();
+    BOOL hasProf = pvz2_engine_has_profile();
+    uint32_t privMask = hasProf ? pvz2_engine_get_privilege_mask() : 0;
+
+    // 1. 常规战令 / 通行证
+    [self.contentStack addArrangedSubview:[self makeSectionHeader:bo.available
+        ? [NSString stringWithFormat:@"战令/通行证 (Lv.%d · 代币:%d · 特权:%@)", bo.level, bo.points, bo.isPrivilege ? @"已开" : @"未开"]
+        : @"战令/通行证（请先打开一次战令界面加载数据）"]];
+
+    [self.contentStack addArrangedSubview:[self buildInputRow:@"战令等级"
+                                                     fieldOut:&_tfBOLevel
+                                                        value:bo.available ? [NSString stringWithFormat:@"%d", bo.level] : @"未加载"
+                                                      btn1Txt:@"设置"
+                                                      btn1Tag:501
+                                                      btn2Txt:@"+50级"
+                                                      btn2Tag:502
+                                                      enabled:bo.available]];
+
+    [self.contentStack addArrangedSubview:[self buildSwitchRow:@"豪华/进阶通行证特权"
+                                                      subtitle:@"is_privilege + 秒杀0钻"
+                                                          isOn:(bo.available && bo.isPrivilege != 0)
+                                                           tag:601
+                                                        action:@selector(onTogglePassSwitch:)
+                                                       enabled:bo.available]];
+
+    UIButton *bBOMax = [self makeWideButton:@"常规战令一键满级 + 豪华全开" tag:503 bg:[UIColor colorWithRed:0.94 green:0.62 blue:0.14 alpha:1.0] fg:[UIColor colorWithRed:0.10 green:0.10 blue:0.12 alpha:1.0] enabled:bo.available];
+    [bBOMax.heightAnchor constraintEqualToConstant:34].active = YES;
+    [self.contentStack addArrangedSubview:bBOMax];
+
+    // 2. PVP 赛季通行证
+    [self.contentStack addArrangedSubview:[self makeSectionHeader:pvp.available
+        ? [NSString stringWithFormat:@"PVP 赛季通行证 (Lv.%d · 特权:%@)", pvp.level, pvp.isPrivilege ? @"已开" : @"未开"]
+        : @"PVP 赛季通行证（打开 PVP 通行证后加载）"]];
+
+    [self.contentStack addArrangedSubview:[self buildInputRow:@"PVP等级"
+                                                     fieldOut:&_tfPVPLevel
+                                                        value:pvp.available ? [NSString stringWithFormat:@"%d", pvp.level] : @"未加载"
+                                                      btn1Txt:@"设置"
+                                                      btn1Tag:504
+                                                      btn2Txt:@"一键满级"
+                                                      btn2Tag:505
+                                                      enabled:pvp.available]];
+
+    [self.contentStack addArrangedSubview:[self buildSwitchRow:@"PVP 豪华通行证特权"
+                                                      subtitle:@"NewPVPBattlePassData"
+                                                          isOn:(pvp.available && pvp.isPrivilege != 0)
+                                                           tag:602
+                                                        action:@selector(onTogglePassSwitch:)
+                                                       enabled:pvp.available]];
+
+    // 3. 月卡与全特权卡
+    [self.contentStack addArrangedSubview:[self makeSectionHeader:[NSString stringWithFormat:@"月卡与特权卡 (Mask: 0x%X)", privMask]]];
+
+    [self.contentStack addArrangedSubview:[self buildSwitchRow:@"激活月卡特权"
+                                                      subtitle:@"hasMonthCard (bit 1)"
+                                                          isOn:((privMask & 0x2u) != 0)
+                                                           tag:603
+                                                        action:@selector(onTogglePassSwitch:)
+                                                       enabled:hasProf]];
+
+    [self.contentStack addArrangedSubview:[self buildSwitchRow:@"激活全特权卡全家桶"
+                                                      subtitle:@"月卡/加速/免广/尊享 0x0F"
+                                                          isOn:((privMask & 0x0Fu) == 0x0Fu)
+                                                           tag:604
+                                                        action:@selector(onTogglePassSwitch:)
+                                                       enabled:hasProf]];
+
+    [self setStatus:@"修改战令/通行证后重新点开对应界面即可刷新显示与领奖" isError:NO];
 }
 
 - (void)buildCurrencyTab {
@@ -666,7 +798,7 @@ static UIWindow *pvz2_active_key_window(void) {
                                                       btn2Tag:402
                                                       enabled:hasProf]];
 
-    [self.contentStack addArrangedSubview:[self buildInputRow:@"钻石"
+    [self.contentStack addArrangedSubview:[self buildInputRow:@"总钻石"
                                                      fieldOut:&_tfGems
                                                         value:hasProf ? [NSString stringWithFormat:@"%d", gems] : @"等待存档"
                                                       btn1Txt:@"设置"
@@ -675,7 +807,16 @@ static UIWindow *pvz2_active_key_window(void) {
                                                       btn2Tag:404
                                                       enabled:hasProf]];
 
-    UIButton *bMax  = [self makeWideButton:@"金币/钻石一键全满" tag:405 bg:[UIColor colorWithRed:1.0 green:0.80 blue:0.22 alpha:1.0] fg:[UIColor colorWithRed:0.10 green:0.12 blue:0.14 alpha:1.0] enabled:hasProf];
+    [self.contentStack addArrangedSubview:[self buildInputRow:@"充值钻石"
+                                                     fieldOut:&_tfRechargeGems
+                                                        value:hasProf ? @"999999" : @"等待存档"
+                                                      btn1Txt:@"设置"
+                                                      btn1Tag:408
+                                                      btn2Txt:@"拉满"
+                                                      btn2Tag:409
+                                                      enabled:hasProf]];
+
+    UIButton *bMax  = [self makeWideButton:@"金币/钻石/充值钻一键全满" tag:405 bg:[UIColor colorWithRed:1.0 green:0.80 blue:0.22 alpha:1.0] fg:[UIColor colorWithRed:0.10 green:0.12 blue:0.14 alpha:1.0] enabled:hasProf];
     UIButton *bSave = [self makeWideButton:@"立即写入本地存档" tag:406 bg:[UIColor colorWithRed:0.20 green:0.52 blue:0.88 alpha:1.0] fg:[UIColor whiteColor] enabled:hasProf];
     [self.contentStack addArrangedSubview:[self makeButtonPair:bMax right:bSave]];
 
@@ -707,10 +848,30 @@ static UIWindow *pvz2_active_key_window(void) {
     [self setStatus:sw.isOn ? @"已开启该强化开关（实时生效）" : @"已关闭该强化开关" isError:NO];
 }
 
+- (void)onTogglePassSwitch:(UISwitch *)sw {
+    if (sw.tag == 601) {
+        BOOL ok = pvz2_engine_set_battle_order_privilege(sw.isOn);
+        [self rebuildTabContent];
+        [self setStatus:ok ? (sw.isOn ? @"已激活战令豪华特权（重进战令界面刷新）" : @"已关闭战令豪华特权") : @"战令管理器未初始化" isError:!ok];
+    } else if (sw.tag == 602) {
+        BOOL ok = pvz2_engine_set_pvp_pass_privilege(sw.isOn);
+        [self rebuildTabContent];
+        [self setStatus:ok ? (sw.isOn ? @"已激活 PVP 豪华通行证" : @"已关闭 PVP 豪华通行证") : @"PVP 通行证未初始化" isError:!ok];
+    } else if (sw.tag == 603) {
+        BOOL ok = pvz2_engine_set_privilege_bits(0x2u, sw.isOn);
+        [self rebuildTabContent];
+        [self setStatus:ok ? (sw.isOn ? @"月卡特权已激活并落盘" : @"月卡特权已取消") : @"未获取到存档" isError:!ok];
+    } else if (sw.tag == 604) {
+        BOOL ok = pvz2_engine_set_privilege_bits(0x0Fu, sw.isOn);
+        [self rebuildTabContent];
+        [self setStatus:ok ? (sw.isOn ? @"全特权卡 (0x0F) 已激活并落盘" : @"全特权卡已取消") : @"未获取到存档" isError:!ok];
+    }
+}
+
 - (void)onSpeedChanged:(UISegmentedControl *)seg {
-    static const float kScales[] = {0.5f, 1.0f, 2.0f, 3.0f, 5.0f};
+    static const float kScales[] = {0.5f, 1.0f, 2.0f, 3.0f, 5.0f, 8.0f};
     NSInteger idx = seg.selectedSegmentIndex;
-    if (idx < 0 || idx > 4) idx = 1;
+    if (idx < 0 || idx > 5) idx = 1;
     pvz2_engine_set_time_scale(kScales[idx]);
     [self setStatus:[NSString stringWithFormat:@"全局变速已切换为 %.1fx", kScales[idx]] isError:NO];
 }
@@ -718,65 +879,67 @@ static UIWindow *pvz2_active_key_window(void) {
 - (void)onTapAction:(UIButton *)btn {
     [self.overlayView endEditing:YES];
     switch (btn.tag) {
-        case 101: { // 设置阳光
+        case 101: {
             int32_t val = (int32_t)[self.tfSun.text longLongValue];
             BOOL ok = pvz2_engine_set_sun(val);
             if (ok) self.tfSun.text = [NSString stringWithFormat:@"%d", pvz2_engine_get_sun()];
             [self setStatus:ok ? @"局内阳光已更新" : @"当前未进入关卡" isError:!ok];
             break;
         }
-        case 102: { // +5000 阳光
+        case 102: {
             BOOL ok = pvz2_engine_add_sun(5000);
             if (ok) self.tfSun.text = [NSString stringWithFormat:@"%d", pvz2_engine_get_sun()];
             [self setStatus:ok ? @"已增加 +5000 阳光" : @"当前未进入关卡" isError:!ok];
             break;
         }
-        case 103: { // 一键清屏
+        case 103: {
             BOOL ok = pvz2_engine_kill_all_zombies();
             [self setStatus:ok ? @"已执行一键清屏秒杀全部僵尸" : @"当前未进入关卡" isError:!ok];
             break;
         }
-        case 104: { // 全场大招
+        case 104: {
             BOOL ok = pvz2_engine_plantfood_all_plants();
             [self setStatus:ok ? @"已触发全场植物能量豆大招" : @"当前未进入关卡" isError:!ok];
             break;
         }
-        case 105: { // 立即下一波
+        case 105: {
             BOOL ok = pvz2_engine_next_wave();
             [self setStatus:ok ? @"已推进至下一波僵尸" : @"当前未进入关卡" isError:!ok];
             break;
         }
-        case 106: { // FPS 浮标
+        case 106: {
             BOOL ok = pvz2_engine_toggle_fps();
             [self setStatus:ok ? @"已切换 FPS 性能显示" : @"当前未进入关卡" isError:!ok];
             break;
         }
-        case 301: { // 强化一键全开（推荐组合）
+        case 301: {
             PvZ2CheatFlags rec = PvZ2CheatFlagFreePlanting |
                                  PvZ2CheatFlagUnlimitedPlantfood |
                                  PvZ2CheatFlagInvinciblePlants |
                                  PvZ2CheatFlagPlantfoodZombies |
                                  PvZ2CheatFlagSetPlantLevel5 |
-                                 PvZ2CheatFlagHealthBars;
+                                 PvZ2CheatFlagSetPlantAvatar |
+                                 PvZ2CheatFlagHealthBars |
+                                 PvZ2CheatFlagPopUpDisabled;
             pvz2_engine_set_all_cheat_flags(rec);
             [self rebuildTabContent];
-            [self setStatus:@"已一键开启推荐战斗强化组合" isError:NO];
+            [self setStatus:@"已一键开启推荐战斗全家桶强化组合" isError:NO];
             break;
         }
-        case 302: { // 强化全关
+        case 302: {
             pvz2_engine_set_all_cheat_flags(PvZ2CheatFlagNone);
             [self rebuildTabContent];
             [self setStatus:@"已关闭全部强化开关" isError:NO];
             break;
         }
-        case 401: { // 设置金币
+        case 401: {
             int32_t v = (int32_t)[self.tfCoins.text longLongValue];
             BOOL ok = pvz2_engine_set_coins(v);
             if (ok) self.tfCoins.text = [NSString stringWithFormat:@"%d", pvz2_engine_get_coins()];
             [self setStatus:ok ? @"金币修改成功并已存档" : @"未获取到存档" isError:!ok];
             break;
         }
-        case 402: { // +100万金币
+        case 402: {
             int32_t cur = pvz2_engine_get_coins();
             int32_t next = (cur > 998999999) ? 999999999 : (cur + 1000000);
             BOOL ok = pvz2_engine_set_coins(next);
@@ -784,37 +947,88 @@ static UIWindow *pvz2_active_key_window(void) {
             [self setStatus:ok ? @"金币已 +100万 并存档" : @"未获取到存档" isError:!ok];
             break;
         }
-        case 403: { // 设置钻石
+        case 403: {
             int32_t v = (int32_t)[self.tfGems.text longLongValue];
             BOOL ok = pvz2_engine_set_gems(v);
             if (ok) self.tfGems.text = [NSString stringWithFormat:@"%d", pvz2_engine_get_gems()];
-            [self setStatus:ok ? @"钻石修改成功并已存档" : @"未获取到存档" isError:!ok];
+            [self setStatus:ok ? @"总钻石修改成功并已存档" : @"未获取到存档" isError:!ok];
             break;
         }
-        case 404: { // +10万钻石
+        case 404: {
             int32_t cur = pvz2_engine_get_gems();
             int32_t next = (cur > 99899999) ? 99999999 : (cur + 100000);
             BOOL ok = pvz2_engine_set_gems(next);
             if (ok) self.tfGems.text = [NSString stringWithFormat:@"%d", pvz2_engine_get_gems()];
-            [self setStatus:ok ? @"钻石已 +10万 并存档" : @"未获取到存档" isError:!ok];
+            [self setStatus:ok ? @"总钻石已 +10万 并存档" : @"未获取到存档" isError:!ok];
             break;
         }
-        case 405: { // 一键双满
+        case 405: {
             BOOL ok1 = pvz2_engine_set_coins(99999999);
             BOOL ok2 = pvz2_engine_set_gems(9999999);
+            BOOL ok3 = pvz2_engine_set_recharge_gems(9999999);
             if (ok1) self.tfCoins.text = [NSString stringWithFormat:@"%d", pvz2_engine_get_coins()];
             if (ok2) self.tfGems.text  = [NSString stringWithFormat:@"%d", pvz2_engine_get_gems()];
-            [self setStatus:(ok1 && ok2) ? @"金币(9999万)与钻石(999万)已双满并存档" : @"未获取到存档" isError:!(ok1 && ok2)];
+            if (ok3) self.tfRechargeGems.text = @"9999999";
+            [self setStatus:(ok1 && ok2) ? @"金币/钻石/充值钻已全部拉满并存档" : @"未获取到存档" isError:!(ok1 && ok2)];
             break;
         }
-        case 406: { // 立即存档
+        case 406: {
             BOOL ok = pvz2_engine_save_profile();
             [self setStatus:ok ? @"当前档案已立即写入本地存档" : @"未获取到存档" isError:!ok];
             break;
         }
-        case 407: { // 一键解锁全关卡
+        case 407: {
             BOOL ok = pvz2_engine_unlock_all_levels();
             [self setStatus:ok ? @"已执行全部世界关卡解锁并存档（重进地图刷新）" : @"未获取到存档" isError:!ok];
+            break;
+        }
+        case 408: {
+            int32_t v = (int32_t)[self.tfRechargeGems.text longLongValue];
+            BOOL ok = pvz2_engine_set_recharge_gems(v);
+            if (ok) self.tfGems.text = [NSString stringWithFormat:@"%d", pvz2_engine_get_gems()];
+            [self setStatus:ok ? @"充值钻石已设置并存档" : @"未获取到存档" isError:!ok];
+            break;
+        }
+        case 409: {
+            BOOL ok = pvz2_engine_set_recharge_gems(9999999);
+            if (ok) {
+                self.tfRechargeGems.text = @"9999999";
+                self.tfGems.text = [NSString stringWithFormat:@"%d", pvz2_engine_get_gems()];
+            }
+            [self setStatus:ok ? @"充值钻石已拉满至 999万 并存档" : @"未获取到存档" isError:!ok];
+            break;
+        }
+        case 501: {
+            int32_t lv = (int32_t)[self.tfBOLevel.text longLongValue];
+            BOOL ok = pvz2_engine_set_battle_order_level(lv);
+            [self rebuildTabContent];
+            [self setStatus:ok ? [NSString stringWithFormat:@"战令等级已设为 Lv.%d（重进战令界面刷新）", lv] : @"战令管理器未加载" isError:!ok];
+            break;
+        }
+        case 502: {
+            PvZ2PassStatus bo = pvz2_engine_get_battle_order_status();
+            BOOL ok = bo.available && pvz2_engine_set_battle_order_level(bo.level + 50);
+            [self rebuildTabContent];
+            [self setStatus:ok ? @"战令等级已 +50 级" : @"战令管理器未加载" isError:!ok];
+            break;
+        }
+        case 503: {
+            BOOL ok = pvz2_engine_max_battle_order();
+            [self rebuildTabContent];
+            [self setStatus:ok ? @"常规战令已一键满级(100) + 豪华特权全开 + 秒杀0钻" : @"战令管理器未加载" isError:!ok];
+            break;
+        }
+        case 504: {
+            int32_t lv = (int32_t)[self.tfPVPLevel.text longLongValue];
+            BOOL ok = pvz2_engine_set_pvp_pass_level(lv);
+            [self rebuildTabContent];
+            [self setStatus:ok ? [NSString stringWithFormat:@"PVP 通行证已设为 Lv.%d", lv] : @"PVP 通行证未加载" isError:!ok];
+            break;
+        }
+        case 505: {
+            BOOL ok = pvz2_engine_max_pvp_pass();
+            [self rebuildTabContent];
+            [self setStatus:ok ? @"PVP 赛季通行证已一键满级 + 豪华全开" : @"PVP 通行证未加载" isError:!ok];
             break;
         }
         default:

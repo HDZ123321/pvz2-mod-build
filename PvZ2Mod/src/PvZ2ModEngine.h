@@ -1,6 +1,6 @@
 //
 // PvZ2ModEngine.h
-// 植物大战僵尸2 国服 v4.3.3 (com.popcap.ios.chs.PVZ2 arm64) 运行时桥接与修改引擎
+// 植物大战僵尸2 国服 v4.3.3 (com.popcap.ios.chs.PVZ2 arm64) 全家桶运行时引擎 v2.0
 //
 
 #import <Foundation/Foundation.h>
@@ -8,17 +8,42 @@
 NS_ASSUME_NONNULL_BEGIN
 
 typedef NS_OPTIONS(uint32_t, PvZ2CheatFlags) {
-    PvZ2CheatFlagNone               = 0,
-    PvZ2CheatFlagFreePlanting       = 1u << 0, // FreePlanting: 0阳光 + 无CD免费种植
-    PvZ2CheatFlagUnlimitedPlantfood = 1u << 1, // UnlimitedPlantfood: 无限能量豆
-    PvZ2CheatFlagInvinciblePlants   = 1u << 2, // InvinciblePlants: 植物无敌
-    PvZ2CheatFlagPlantfoodZombies   = 1u << 3, // PlantfoodZombies: 僵尸必掉能量豆
-    PvZ2CheatFlagSetPlantLevel5     = 1u << 4, // SetPlantLevel5: 全植物5阶
-    PvZ2CheatFlagSetPlantAvatar     = 1u << 5, // SetPlantAvatar: 全植物装扮
-    PvZ2CheatFlagFreezeBoardTimer   = 1u << 6, // FreezeBoardTimer: 冻结关卡计时器
-    PvZ2CheatFlagHealthBars         = 1u << 7, // HealthBars: 全屏显示血条
-    PvZ2CheatFlagPopUpDisabled      = 1u << 8, // PopUpDisabled: 屏蔽弹窗
+    PvZ2CheatFlagNone                   = 0,
+    // 核心战斗强化
+    PvZ2CheatFlagFreePlanting           = 1u << 0,  // FreePlanting: 0阳光 + 无CD免费种植
+    PvZ2CheatFlagUnlimitedPlantfood     = 1u << 1,  // UnlimitedPlantfood: 无限能量豆
+    PvZ2CheatFlagInvinciblePlants       = 1u << 2,  // InvinciblePlants: 植物无敌
+    PvZ2CheatFlagPlantfoodZombies       = 1u << 3,  // PlantfoodZombies: 僵尸必掉能量豆
+    PvZ2CheatFlagSetPlantLevel5         = 1u << 4,  // SetPlantLevel5: 全植物5阶
+    PvZ2CheatFlagSetPlantAvatar         = 1u << 5,  // SetPlantAvatar: 全植物装扮
+    PvZ2CheatFlagFreezeBoardTimer       = 1u << 6,  // FreezeBoardTimer: 冻结关卡计时器
+    PvZ2CheatFlagHealthBars             = 1u << 7,  // HealthBars: 全屏显示血条
+    PvZ2CheatFlagPopUpDisabled          = 1u << 8,  // PopUpDisabled: 屏蔽弹窗
+    PvZ2CheatFlagEasyAdventure          = 1u << 9,  // EasyAdventure: 简单冒险模式
+    PvZ2CheatFlagFastMotion             = 1u << 10, // FastMotion: 官方极速动画
+    // 玩法与世界地图全家桶
+    PvZ2CheatFlagForceFinishEndlessWave = 1u << 11, // ForceFinishEndlessWave: 无尽强制清波
+    PvZ2CheatFlagSouDaCheMaxStability   = 1u << 12, // SouDaCheMaxStability: 秘境/搜打撤最大稳定度
+    PvZ2CheatFlagSouDaCheNoConsumeCard  = 1u << 13, // SouDaCheNoConsumeCard: 秘境/搜打撤不耗卡
+    PvZ2CheatFlagPennyClassroomCheat    = 1u << 14, // PennyClassroomCheat: 潘妮课堂作弊
+    PvZ2CheatFlagAutoUnlockMode         = 1u << 15, // AutoUnlockMode: 点关直接解锁
+    PvZ2CheatFlagAutoClearMode          = 1u << 16, // AutoClearMode: 点关自动普通通关
+    PvZ2CheatFlagAutoHardClearMode      = 1u << 17, // AutoHardClearMode: 点关自动困难通关
+    PvZ2CheatFlagAutoStarMode           = 1u << 18, // AutoStarMode: 点关自动满星
+    PvZ2CheatFlagToggleZombossUnlocked  = 1u << 19, // ToggleZombossUnlocked: 强制解锁僵王
+    PvZ2CheatFlagFakeLottery            = 1u << 20, // FakeLottery: 模拟抽奖/跳过动画
+    PvZ2CheatFlagLeftSideCheatUI        = 1u << 21, // LeftSideCheatUI: 开启官方左侧调试菜单
 };
+
+typedef struct {
+    BOOL available;
+    int32_t level;
+    int32_t exp;
+    int32_t points;
+    int32_t isPrivilege;
+    int32_t privilegeRank;
+    int32_t seckillGem;
+} PvZ2PassStatus;
 
 #ifdef __cplusplus
 extern "C" {
@@ -56,12 +81,28 @@ BOOL pvz2_engine_get_wave_paused(void);
 BOOL pvz2_engine_set_wave_paused(BOOL paused);
 BOOL pvz2_engine_next_wave(void);
 
-/// 全局变速（0.5 ~ 5.0）
+/// 全局变速（0.5 ~ 10.0）
 float pvz2_engine_get_time_scale(void);
 void pvz2_engine_set_time_scale(float scale);
 
 /// 显示/隐藏 FPS 性能浮标
 BOOL pvz2_engine_toggle_fps(void);
+
+/// 常规战令 / 通行证（BattleOrderManager）读取与修改
+PvZ2PassStatus pvz2_engine_get_battle_order_status(void);
+BOOL pvz2_engine_set_battle_order_level(int32_t level);
+BOOL pvz2_engine_set_battle_order_privilege(BOOL enabled);
+BOOL pvz2_engine_max_battle_order(void);
+
+/// PVP 赛季通行证（NewPVPBattlePassManager）读取与修改
+PvZ2PassStatus pvz2_engine_get_pvp_pass_status(void);
+BOOL pvz2_engine_set_pvp_pass_level(int32_t level);
+BOOL pvz2_engine_set_pvp_pass_privilege(BOOL enabled);
+BOOL pvz2_engine_max_pvp_pass(void);
+
+/// 月卡与全特权卡位图（PlayerProfile + 0x183c）
+uint32_t pvz2_engine_get_privilege_mask(void);
+BOOL pvz2_engine_set_privilege_bits(uint32_t bits, BOOL enabled);
 
 /// 档案货币读取、修改与立即存档
 BOOL pvz2_engine_has_profile(void);
@@ -69,6 +110,8 @@ int32_t pvz2_engine_get_coins(void);
 BOOL pvz2_engine_set_coins(int32_t coins);
 int32_t pvz2_engine_get_gems(void);
 BOOL pvz2_engine_set_gems(int32_t gems);
+BOOL pvz2_engine_set_recharge_gems(int32_t gems);
+BOOL pvz2_engine_set_give_gems(int32_t gems);
 BOOL pvz2_engine_save_profile(void);
 
 /// 一键解锁全部关卡并存档
