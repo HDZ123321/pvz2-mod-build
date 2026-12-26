@@ -1,0 +1,7 @@
+{
+    Filter = {
+        Bundles = (
+            "com.popcap.ios.chs.PVZ2",
+        );
+    };
+}
