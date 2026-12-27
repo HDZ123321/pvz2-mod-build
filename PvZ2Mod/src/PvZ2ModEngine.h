@@ -1,6 +1,6 @@
 //
 // PvZ2ModEngine.h
-// 植物大战僵尸2 国服 v4.3.3 (com.popcap.ios.chs.PVZ2 arm64) 终极全家桶运行时引擎 v3.0
+// 植物大战僵尸2 国服 v4.3.3 (com.popcap.ios.chs.PVZ2 arm64) 终极防卡死稳定引擎 v3.1
 //
 
 #import <Foundation/Foundation.h>
@@ -9,19 +9,19 @@ NS_ASSUME_NONNULL_BEGIN
 
 typedef NS_OPTIONS(uint32_t, PvZ2CheatFlags) {
     PvZ2CheatFlagNone                   = 0,
-    // 核心战斗强化
+    // 核心战斗强化（已全部做过安全性审计，移除了会卡死教程/场景的 PopUpDisabled / AutoCompleteMode / FakePurchaseLoop）
     PvZ2CheatFlagFreePlanting           = 1u << 0,  // FreePlanting: 0阳光 + 无CD免费种植
     PvZ2CheatFlagUnlimitedPlantfood     = 1u << 1,  // UnlimitedPlantfood: 无限能量豆
     PvZ2CheatFlagInvinciblePlants       = 1u << 2,  // InvinciblePlants: 植物无敌
     PvZ2CheatFlagPlantfoodZombies       = 1u << 3,  // PlantfoodZombies: 僵尸必掉能量豆
-    PvZ2CheatFlagSetPlantLevel5         = 1u << 4,  // SetPlantLevel5: 全植物5阶
-    PvZ2CheatFlagSetPlantAvatar         = 1u << 5,  // SetPlantAvatar: 全植物装扮
+    PvZ2CheatFlagSetPlantLevel5         = 1u << 4,  // SetPlantLevel5: 全植物临时5阶
+    PvZ2CheatFlagSetPlantAvatar         = 1u << 5,  // SetPlantAvatar: 全植物装扮生效
     PvZ2CheatFlagFreezeBoardTimer       = 1u << 6,  // FreezeBoardTimer: 冻结关卡计时器
     PvZ2CheatFlagHealthBars             = 1u << 7,  // HealthBars: 全屏显示血条
-    PvZ2CheatFlagPopUpDisabled          = 1u << 8,  // PopUpDisabled: 屏蔽弹窗
+    // bit 8 (PopUpDisabled) 已强制禁用以根治新手教程/地图弹窗卡死
     PvZ2CheatFlagEasyAdventure          = 1u << 9,  // EasyAdventure: 简单冒险模式
     PvZ2CheatFlagFastMotion             = 1u << 10, // FastMotion: 官方极速动画
-    // 玩法、地图与实验性全家桶
+    // 玩法与地图全家桶
     PvZ2CheatFlagForceFinishEndlessWave = 1u << 11, // ForceFinishEndlessWave: 无尽强制清波
     PvZ2CheatFlagSouDaCheMaxStability   = 1u << 12, // SouDaCheMaxStability: 秘境/搜打撤最大稳定度
     PvZ2CheatFlagSouDaCheNoConsumeCard  = 1u << 13, // SouDaCheNoConsumeCard: 秘境/搜打撤不耗卡
@@ -33,8 +33,14 @@ typedef NS_OPTIONS(uint32_t, PvZ2CheatFlags) {
     PvZ2CheatFlagToggleZombossUnlocked  = 1u << 19, // ToggleZombossUnlocked: 强制解锁僵王
     PvZ2CheatFlagFakeLottery            = 1u << 20, // FakeLottery: 模拟抽奖/跳过动画
     PvZ2CheatFlagLeftSideCheatUI        = 1u << 21, // LeftSideCheatUI: 开启官方左侧调试菜单
-    PvZ2CheatFlagAutoCompleteMode       = 1u << 22, // AutoCompleteMode: 自动秒过关卡
-    PvZ2CheatFlagFakePurchaseLoop       = 1u << 23, // FakePurchaseLoop: 实验性伪内购循环
+    // bit 22 (AutoCompleteMode) / bit 23 (FakePurchaseLoop) 已强制禁用以防场景空指针/死循环卡死
+};
+
+typedef NS_ENUM(NSInteger, PvZ2PlantBatchOp) {
+    PvZ2PlantBatchOpUnlockAll = 0,
+    PvZ2PlantBatchOpMaxLevel5 = 1,
+    PvZ2PlantBatchOpMaxPieces = 2,
+    PvZ2PlantBatchOpMaxAvatarPieces = 3,
 };
 
 typedef struct {
@@ -51,18 +57,29 @@ typedef struct {
 extern "C" {
 #endif
 
-/// 初始化运行时引擎（注册 CheatManager 桥接回调、加载持久化开关、启动阳光维持定时器）
+/// 初始化运行时引擎（被动注册跳板回调、清洗旧版高危残留位、启动受保护阳光定时器）
 void pvz2_engine_init(void);
 
 /// 是否检测到主二进制已写入 CheatManager 静态跳板补丁
 BOOL pvz2_engine_is_cheat_bridge_active(void);
 
-/// 获取/设置强化开关位图（自动持久化）
+/// 新手教程防卡死自动护盾（默认开启：检测到新手教程期间自动临时让位，防止教程卡死）
+BOOL pvz2_engine_get_tutorial_guard(void);
+void pvz2_engine_set_tutorial_guard(BOOL enabled);
+
+/// 新手教程状态查询与一键跳过/脱困急救
+int32_t pvz2_engine_get_active_tutorial(void);
+int32_t pvz2_engine_get_tutorial_state(void);
+BOOL pvz2_engine_is_in_tutorial(void);
+BOOL pvz2_engine_finish_current_tutorial(void);
+BOOL pvz2_engine_skip_all_main_tutorials(void);
+
+/// 获取/设置强化开关位图（自动过滤高危位并持久化）
 PvZ2CheatFlags pvz2_engine_get_cheat_flags(void);
 void pvz2_engine_set_cheat_flag(PvZ2CheatFlags flag, BOOL enabled);
 void pvz2_engine_set_all_cheat_flags(PvZ2CheatFlags flags);
 
-/// 当前是否处于关卡对局中（Board* 非空）
+/// 当前是否处于「正在游玩中」的关卡对局（严格检查 Board != NULL && Board->state == 5）
 BOOL pvz2_engine_in_board(void);
 
 /// 局内阳光读写、增加与自动锁定 9900
@@ -85,12 +102,13 @@ float pvz2_engine_get_time_scale(void);
 void pvz2_engine_set_time_scale(float scale);
 BOOL pvz2_engine_toggle_fps(void);
 
-/// 植物永久养成全家桶（遍历 PlantTypeMgr 全量红黑树）
+/// 植物永久养成全家桶（分帧异步批处理，零冻结卡顿 + 内部占位植物过滤）
 int32_t pvz2_engine_get_registered_plant_count(void);
-int32_t pvz2_engine_unlock_all_plants(void);
-int32_t pvz2_engine_max_all_plants_level5(void);
-int32_t pvz2_engine_max_all_plant_pieces(int32_t count);
-int32_t pvz2_engine_max_all_avatar_pieces(int32_t count);
+BOOL pvz2_engine_is_plant_batch_running(void);
+void pvz2_engine_run_plant_batch(PvZ2PlantBatchOp op,
+                                 int32_t paramCount,
+                                 void (^ _Nullable progress)(int32_t done, int32_t total),
+                                 void (^ _Nullable completion)(int32_t processed, BOOL ok));
 BOOL pvz2_engine_upgrade_single_plant(NSString *plantName, int32_t starLevel, int32_t pieceCount, int32_t avatarPieces);
 
 /// 常规战令 / 通行证（BattleOrderManager）读取与修改
