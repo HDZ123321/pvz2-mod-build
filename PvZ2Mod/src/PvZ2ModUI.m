@@ -1,23 +1,29 @@
 //
 // PvZ2ModUI.m
-// 植物大战僵尸2 国服 v4.3.3 独立穿透窗口吸边悬浮球与五分页稳定控制面板 v3.1
+// 植物大战僵尸2 国服 v4.3.3 防卡死独立穿透悬浮球与六分页控制面板（含多存档切换/一键新开局）v3.2
 //
-// 核心防卡死 UI 架构：
-//   - 使用独立穿透 UIWindow (PvZ2PassthroughWindow)，零侵入游戏主 UIWindow / EAGLView 子视图树
-//   - 重写 hitTest:withEvent:，仅悬浮球与展开面板拦截触摸，其余区域 100% 原封不动透传给 SexyApplicationDelegate
-//   - 彻底移除 1.5s 暴力 bringSubviewToFront 主窗口定时器，防止打断游戏手势链与弹窗层级
-//   - 面板收起立刻归还 keyWindow 焦点给游戏主窗口，零焦点残留
+// v3.2 防卡死 UI 架构升级：
+//   1. windowLevel 降至 UIWindowLevelNormal + 10.0：绝不覆盖隐私弹窗、实名认证、系统 Alert、键盘与广告窗口
+//   2. PvZ2PassthroughRootVC 严格锁定横屏（UIInterfaceOrientationMaskLandscape），彻底根治竖屏/横屏坐标系错位无响应
+//   3. 重写 canBecomeKeyWindow 门控：仅主动点击输入框打字时临时放开 keyWindow，编辑结束与面板收起双处立即归还给游戏主窗
+//   4. 启动期 constructor 第一时间执行 pending_switch.plist 落地（抢在游戏读 pp.dat 前），悬浮球延后至 gLawnApp 就绪后单次挂载
+//   5. 面板内嵌二次确认卡片，全程零 UIAlertController / 零额外 UIWindow 弹窗干扰
 //
 
 #import "PvZ2ModEngine.h"
 #import <UIKit/UIKit.h>
 
-#pragma mark - 独立穿透窗口
+#pragma mark - 防卡死独立穿透窗口
 
 @interface PvZ2PassthroughWindow : UIWindow
+@property (nonatomic, assign) BOOL allowKeyWindow;
 @end
 
 @implementation PvZ2PassthroughWindow
+
+- (BOOL)canBecomeKeyWindow {
+    return self.allowKeyWindow;
+}
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
@@ -52,7 +58,16 @@
 }
 
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
-    return UIInterfaceOrientationMaskAll;
+    // 严格跟随 PvZ2 横屏模式，防止高优先级窗口返回 MaskAll 导致 iOS 坐标系与触摸点错位卡死
+    return UIInterfaceOrientationMaskLandscape;
+}
+
+- (BOOL)prefersStatusBarHidden {
+    return YES;
+}
+
+- (BOOL)prefersHomeIndicatorAutoHidden {
+    return YES;
 }
 
 @end
@@ -81,35 +96,41 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
         UIWindowScene *ws = pvz2_active_window_scene();
         if (ws) {
             for (UIWindow *w in ws.windows) {
-                if (w != excludeWindow && w.isKeyWindow && !w.hidden) return w;
+                if (w != excludeWindow && !w.hidden && w.windowLevel == UIWindowLevelNormal) return w;
             }
             for (UIWindow *w in ws.windows) {
-                if (w != excludeWindow && !w.hidden && w.windowLevel == UIWindowLevelNormal) return w;
+                if (w != excludeWindow && w.isKeyWindow && !w.hidden) return w;
             }
         }
     }
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    if (app.keyWindow && app.keyWindow != excludeWindow && !app.keyWindow.hidden) return app.keyWindow;
     for (UIWindow *w in app.windows) {
-        if (w != excludeWindow && !w.hidden) return w;
+        if (w != excludeWindow && !w.hidden && w.windowLevel == UIWindowLevelNormal) return w;
     }
+    if (app.keyWindow && app.keyWindow != excludeWindow && !app.keyWindow.hidden) return app.keyWindow;
 #pragma clang diagnostic pop
     return nil;
 }
 
-#pragma mark - 悬浮球与面板控制器
+#pragma mark - 悬浮球与六分页面板控制器
 
-@interface PvZ2ModOverlay : NSObject <UITextFieldDelegate>
+@interface PvZ2ModOverlay : NSObject <UITextFieldDelegate, UIGestureRecognizerDelegate>
 @property (nonatomic, strong) PvZ2PassthroughWindow *hudWindow;
 @property (nonatomic, weak)   UIWindow *savedGameWindow;
 @property (nonatomic, strong) UIButton *floatButton;
 @property (nonatomic, strong) UIView *overlayView;
+@property (nonatomic, strong) UIView *confirmModalView;
+@property (nonatomic, copy)   void (^pendingConfirmBlock)(void);
 @property (nonatomic, strong) UISegmentedControl *tabControl;
 @property (nonatomic, strong) UIStackView *contentStack;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, assign) NSInteger selectedTab;
 @property (nonatomic, assign) BOOL installed;
+@property (nonatomic, assign) NSInteger installRetryCount;
+
+// 槽位列表映射表（用于点击按钮按索引取 slotId）
+@property (nonatomic, strong) NSArray<NSDictionary<NSString *, id> *> *cachedSlots;
 
 // 分页0: 局内战斗
 @property (nonatomic, strong) UITextField *tfSun;
@@ -117,16 +138,18 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 // 分页2: 植物养成
 @property (nonatomic, strong) UITextField *tfPlantName;
 @property (nonatomic, strong) UITextField *tfPieceCount;
-// 分页3: 通行证/特权
+// 分页3: 战令/特权
 @property (nonatomic, strong) UITextField *tfBOLevel;
 @property (nonatomic, strong) UITextField *tfPVPLevel;
-// 分页4: 资源/存档
+// 分页4: 资源/发奖
 @property (nonatomic, strong) UITextField *tfCoins;
 @property (nonatomic, strong) UITextField *tfGems;
 @property (nonatomic, strong) UITextField *tfRechargeGems;
 @property (nonatomic, strong) UITextField *tfRewardType;
 @property (nonatomic, strong) UITextField *tfRewardItem;
 @property (nonatomic, strong) UITextField *tfRewardCount;
+// 分页5: 多存档/新开局
+@property (nonatomic, strong) UITextField *tfNewSlotName;
 @end
 
 @implementation PvZ2ModOverlay
@@ -140,10 +163,32 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     return inst;
 }
 
+- (void)restoreGameKeyWindow {
+    if (self.hudWindow) {
+        self.hudWindow.allowKeyWindow = NO;
+    }
+    UIWindow *target = self.savedGameWindow ?: pvz2_game_main_window(self.hudWindow);
+    if (target && !target.isKeyWindow) {
+        [target makeKeyWindow];
+    }
+}
+
 - (void)installWhenReady {
     dispatch_async(dispatch_get_main_queue(), ^{
+        // 已挂载后切前台绝不再反复改 hudWindow.hidden / windowScene，避免打断游戏或广告页面
+        if (self.installed) {
+            if (self.hudWindow && self.floatButton) {
+                [self clampFloatButtonInView:self.hudWindow.rootViewController.view snapToEdge:NO];
+            }
+            return;
+        }
+
         UIWindow *gameWin = pvz2_game_main_window(self.hudWindow);
-        if (!gameWin || gameWin.bounds.size.width < 120 || gameWin.bounds.size.height < 120) {
+        BOOL appReady = pvz2_engine_is_app_ready();
+        // 等待游戏主窗口就绪且引擎主对象初始化完成（最多等待 ~12 秒兜底）
+        if (!gameWin || gameWin.bounds.size.width < 120 || gameWin.bounds.size.height < 120 ||
+            (!appReady && self.installRetryCount < 8)) {
+            self.installRetryCount++;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 [self installWhenReady];
@@ -165,8 +210,10 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
                 win = [[PvZ2PassthroughWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
             }
             win.backgroundColor = [UIColor clearColor];
-            win.windowLevel = UIWindowLevelAlert + 50.0;
+            // 仅略高于 Normal 游戏主窗口，绝不压在 StatusBar / Alert / 键盘 / 实名 / 广告弹窗之上
+            win.windowLevel = UIWindowLevelNormal + 10.0;
             win.opaque = NO;
+            win.allowKeyWindow = NO;
 
             PvZ2PassthroughRootVC *vc = [[PvZ2PassthroughRootVC alloc] init];
             __weak typeof(self) weakSelf = self;
@@ -177,17 +224,8 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
                 }
             };
             win.rootViewController = vc;
-            // 仅显示，绝不调用 makeKeyAndVisible，避免抢占游戏主窗口的触摸与焦点
             win.hidden = NO;
             self.hudWindow = win;
-        } else {
-            if (@available(iOS 13.0, *)) {
-                UIWindowScene *ws = pvz2_active_window_scene();
-                if (ws && self.hudWindow.windowScene != ws) {
-                    self.hudWindow.windowScene = ws;
-                }
-            }
-            self.hudWindow.hidden = NO;
         }
 
         UIView *hostView = self.hudWindow.rootViewController.view;
@@ -283,7 +321,7 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     }
 }
 
-#pragma mark - 面板构建
+#pragma mark - 面板构建与内嵌确认弹窗
 
 - (void)showPanel {
     if (!self.hudWindow) return;
@@ -298,10 +336,11 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 
     UITapGestureRecognizer *bgTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onTapBackground:)];
     bgTap.cancelsTouchesInView = NO;
+    bgTap.delegate = self;
     [overlay addGestureRecognizer:bgTap];
 
     BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
-    CGFloat cardW = MIN(isPad ? 500.0 : 440.0, hostView.bounds.size.width - 20.0);
+    CGFloat cardW = MIN(isPad ? 520.0 : 460.0, hostView.bounds.size.width - 20.0);
     CGFloat cardH = MIN(hostView.bounds.size.height - 20.0, isPad ? 580.0 : 362.0);
 
     UIView *card = [[UIView alloc] init];
@@ -326,8 +365,8 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 
     UILabel *title = [[UILabel alloc] init];
     title.translatesAutoresizingMaskIntoConstraints = NO;
-    title.text = @"PvZ2 4.3.3 稳定终极版 v3.1";
-    title.font = [UIFont boldSystemFontOfSize:15.0];
+    title.text = @"PvZ2 4.3.3 稳定多档版 v3.2";
+    title.font = [UIFont boldSystemFontOfSize:14.5];
     title.textColor = [UIColor colorWithRed:1.0 green:0.88 blue:0.30 alpha:1.0];
     [header addSubview:title];
 
@@ -339,18 +378,19 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     [closeBtn addTarget:self action:@selector(dismissPanel) forControlEvents:UIControlEventTouchUpInside];
     [header addSubview:closeBtn];
 
-    UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"战斗", @"强化", @"植物", @"通行证", @"资源"]];
+    UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"战斗", @"强化", @"植物", @"战令", @"资源", @"存档"]];
     seg.translatesAutoresizingMaskIntoConstraints = NO;
+    if (self.selectedTab < 0 || self.selectedTab > 5) self.selectedTab = 0;
     seg.selectedSegmentIndex = self.selectedTab;
     seg.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
     if (@available(iOS 13.0, *)) {
         seg.selectedSegmentTintColor = [UIColor colorWithRed:0.20 green:0.66 blue:0.32 alpha:1.0];
     }
     [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.85 alpha:1.0],
-                                  NSFontAttributeName: [UIFont boldSystemFontOfSize:11.5]}
+                                  NSFontAttributeName: [UIFont boldSystemFontOfSize:11.0]}
                        forState:UIControlStateNormal];
     [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor],
-                                  NSFontAttributeName: [UIFont boldSystemFontOfSize:11.5]}
+                                  NSFontAttributeName: [UIFont boldSystemFontOfSize:11.0]}
                        forState:UIControlStateSelected];
     [seg addTarget:self action:@selector(onTabChanged:) forControlEvents:UIControlEventValueChanged];
     self.tabControl = seg;
@@ -371,7 +411,7 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 
     UILabel *st = [[UILabel alloc] init];
     st.translatesAutoresizingMaskIntoConstraints = NO;
-    st.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
+    st.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
     st.textColor = [UIColor colorWithRed:0.55 green:0.94 blue:0.65 alpha:1.0];
     st.textAlignment = NSTextAlignmentCenter;
     st.numberOfLines = 1;
@@ -418,7 +458,110 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     [self rebuildTabContent];
 }
 
+- (void)dismissConfirmModal {
+    [self.confirmModalView removeFromSuperview];
+    self.confirmModalView = nil;
+    self.pendingConfirmBlock = nil;
+}
+
+- (void)showConfirmTitle:(NSString *)titleText
+                 message:(NSString *)msgText
+             confirmText:(NSString *)confirmTitle
+             confirmColor:(UIColor *)confirmBg
+               onConfirm:(void (^)(void))block {
+    if (!self.overlayView) return;
+    [self dismissConfirmModal];
+    [self.overlayView endEditing:YES];
+
+    self.pendingConfirmBlock = block;
+
+    UIView *dim = [[UIView alloc] initWithFrame:self.overlayView.bounds];
+    dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
+
+    UIView *box = [[UIView alloc] init];
+    box.translatesAutoresizingMaskIntoConstraints = NO;
+    box.backgroundColor = [UIColor colorWithRed:0.10 green:0.15 blue:0.13 alpha:0.98];
+    box.layer.cornerRadius = 12;
+    box.layer.borderWidth = 1.2;
+    box.layer.borderColor = [UIColor colorWithRed:1.0 green:0.82 blue:0.30 alpha:0.80].CGColor;
+    [dim addSubview:box];
+
+    UILabel *tLbl = [[UILabel alloc] init];
+    tLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    tLbl.text = titleText;
+    tLbl.font = [UIFont boldSystemFontOfSize:14.0];
+    tLbl.textColor = [UIColor colorWithRed:1.0 green:0.88 blue:0.35 alpha:1.0];
+    tLbl.textAlignment = NSTextAlignmentCenter;
+    [box addSubview:tLbl];
+
+    UILabel *mLbl = [[UILabel alloc] init];
+    mLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    mLbl.text = msgText;
+    mLbl.font = [UIFont systemFontOfSize:12.0];
+    mLbl.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
+    mLbl.textAlignment = NSTextAlignmentLeft;
+    mLbl.numberOfLines = 0;
+    [box addSubview:mLbl];
+
+    UIButton *btnCancel = [UIButton buttonWithType:UIButtonTypeSystem];
+    btnCancel.translatesAutoresizingMaskIntoConstraints = NO;
+    [btnCancel setTitle:@"取消" forState:UIControlStateNormal];
+    [btnCancel setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    btnCancel.titleLabel.font = [UIFont boldSystemFontOfSize:12.5];
+    btnCancel.backgroundColor = [UIColor colorWithWhite:0.30 alpha:1.0];
+    btnCancel.layer.cornerRadius = 7;
+    [btnCancel addTarget:self action:@selector(dismissConfirmModal) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton *btnOk = [UIButton buttonWithType:UIButtonTypeSystem];
+    btnOk.translatesAutoresizingMaskIntoConstraints = NO;
+    [btnOk setTitle:confirmTitle forState:UIControlStateNormal];
+    [btnOk setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    btnOk.titleLabel.font = [UIFont boldSystemFontOfSize:12.5];
+    btnOk.backgroundColor = confirmBg;
+    btnOk.layer.cornerRadius = 7;
+    [btnOk addTarget:self action:@selector(onTapConfirmModalOK) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *btnRow = [[UIStackView alloc] initWithArrangedSubviews:@[btnCancel, btnOk]];
+    btnRow.translatesAutoresizingMaskIntoConstraints = NO;
+    btnRow.axis = UILayoutConstraintAxisHorizontal;
+    btnRow.spacing = 10;
+    btnRow.distribution = UIStackViewDistributionFillEqually;
+    [box addSubview:btnRow];
+
+    CGFloat boxW = MIN(360.0, self.overlayView.bounds.size.width - 40.0);
+    [NSLayoutConstraint activateConstraints:@[
+        [box.centerXAnchor constraintEqualToAnchor:dim.centerXAnchor],
+        [box.centerYAnchor constraintEqualToAnchor:dim.centerYAnchor],
+        [box.widthAnchor constraintEqualToConstant:boxW],
+
+        [tLbl.topAnchor constraintEqualToAnchor:box.topAnchor constant:14],
+        [tLbl.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
+        [tLbl.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-14],
+
+        [mLbl.topAnchor constraintEqualToAnchor:tLbl.bottomAnchor constant:10],
+        [mLbl.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
+        [mLbl.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-14],
+
+        [btnRow.topAnchor constraintEqualToAnchor:mLbl.bottomAnchor constant:14],
+        [btnRow.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
+        [btnRow.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-14],
+        [btnRow.bottomAnchor constraintEqualToAnchor:box.bottomAnchor constant:-14],
+        [btnRow.heightAnchor constraintEqualToConstant:34],
+    ]];
+
+    self.confirmModalView = dim;
+    [self.overlayView addSubview:dim];
+}
+
+- (void)onTapConfirmModalOK {
+    void (^blk)(void) = self.pendingConfirmBlock;
+    [self dismissConfirmModal];
+    if (blk) blk();
+}
+
 - (void)dismissPanel {
+    [self dismissConfirmModal];
     [self.overlayView endEditing:YES];
     [self.overlayView removeFromSuperview];
     self.overlayView = nil;
@@ -434,14 +577,25 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     self.tfRewardType = nil;
     self.tfRewardItem = nil;
     self.tfRewardCount = nil;
+    self.tfNewSlotName = nil;
 
-    // 收起面板后立刻归还 keyWindow 焦点给游戏主窗口
-    if (self.hudWindow.isKeyWindow && self.savedGameWindow) {
-        [self.savedGameWindow makeKeyWindow];
+    [self restoreGameKeyWindow];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    if (self.confirmModalView) return NO;
+    UIView *v = touch.view;
+    while (v && v != self.overlayView) {
+        if ([v isKindOfClass:[UIControl class]] || [v isKindOfClass:[UITextField class]]) {
+            return NO;
+        }
+        v = v.superview;
     }
+    return YES;
 }
 
 - (void)onTapBackground:(UITapGestureRecognizer *)tap {
+    if (self.confirmModalView) return;
     UIView *card = [self.overlayView viewWithTag:9527];
     CGPoint pt = [tap locationInView:self.overlayView];
     if (card && !CGRectContainsPoint(card.frame, pt)) {
@@ -453,6 +607,7 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 
 - (void)onTabChanged:(UISegmentedControl *)seg {
     self.selectedTab = seg.selectedSegmentIndex;
+    [self.overlayView endEditing:YES];
     [self rebuildTabContent];
 }
 
@@ -465,11 +620,19 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 }
 
 - (BOOL)textFieldShouldBeginEditing:(UITextField *)textField {
-    // 仅在点击文本输入框准备打字时临时激活 HUD 窗口接收键盘输入
-    if (self.hudWindow && !self.hudWindow.isKeyWindow) {
-        [self.hudWindow makeKeyWindow];
+    // 仅在点击输入框准备打字时临时放开 keyWindow 门控
+    if (self.hudWindow) {
+        self.hudWindow.allowKeyWindow = YES;
+        if (!self.hudWindow.isKeyWindow) {
+            [self.hudWindow makeKeyWindow];
+        }
     }
     return YES;
+}
+
+- (void)textFieldDidEndEditing:(UITextField *)textField {
+    // 输入完成后立刻关闭 keyWindow 门控并归还焦点给游戏主窗口
+    [self restoreGameKeyWindow];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -498,7 +661,7 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     tf.text = value;
     tf.placeholder = ph;
     tf.enabled = enabled;
-    tf.keyboardType = numeric ? UIKeyboardTypeNumberPad : UIKeyboardTypeASCIICapable;
+    tf.keyboardType = numeric ? UIKeyboardTypeNumberPad : UIKeyboardTypeDefault;
     tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
     tf.autocorrectionType = UITextAutocorrectionTypeNo;
     tf.returnKeyType = UIReturnKeyDone;
@@ -639,7 +802,7 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     return h;
 }
 
-#pragma mark - 五分页内容渲染
+#pragma mark - 六分页内容渲染
 
 - (void)rebuildTabContent {
     for (UIView *v in [self.contentStack.arrangedSubviews copy]) {
@@ -652,7 +815,8 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
         case 1: [self buildCheatTab]; break;
         case 2: [self buildPlantTab]; break;
         case 3: [self buildPassTab]; break;
-        default: [self buildResourceTab]; break;
+        case 4: [self buildResourceTab]; break;
+        default: [self buildSaveSlotTab]; break;
     }
 }
 
@@ -662,21 +826,22 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     int32_t curSun = inBoard ? pvz2_engine_get_sun() : 0;
     int32_t activeTut = pvz2_engine_get_active_tutorial();
     int32_t tutState  = pvz2_engine_get_tutorial_state();
+    BOOL inTut = pvz2_engine_is_in_tutorial();
 
-    // 新手教程防卡死护盾 & 急救条
-    [self.contentStack addArrangedSubview:[self makeSectionHeader:activeTut != 0
-        ? [NSString stringWithFormat:@"新手教程护盾（当前进行教程 #%d · 进度 %d/18）", activeTut, tutState]
-        : [NSString stringWithFormat:@"新手教程护盾（空闲 · 主线进度 %d/18）", tutState]]];
+    NSString *tutBanner = inTut
+        ? [NSString stringWithFormat:@"新手教程护盾（保护生效中 · 教程#%d · 进度%d/18）", activeTut, tutState]
+        : [NSString stringWithFormat:@"新手教程护盾（主线已完成 · 进度%d/18）", tutState];
+    [self.contentStack addArrangedSubview:[self makeSectionHeader:tutBanner]];
 
     [self.contentStack addArrangedSubview:[self buildSwitchRow:@"新手教程防卡死护盾"
-                                                      subtitle:@"教程期自动退避避免卡死"
+                                                      subtitle:@"教程期全量退避绝不卡步"
                                                           isOn:pvz2_engine_get_tutorial_guard()
                                                            tag:203
                                                         action:@selector(onToggleBattleSwitch:)
                                                        enabled:YES]];
 
     UIButton *bSkipCur = [self makeWideButton:@"跳过当前卡住的教程" tag:110 bg:[UIColor colorWithRed:0.86 green:0.52 blue:0.14 alpha:1.0] fg:[UIColor whiteColor] enabled:hasProf];
-    UIButton *bSkipAll = [self makeWideButton:@"一键完成全部主线教程" tag:111 bg:[UIColor colorWithRed:0.22 green:0.56 blue:0.82 alpha:1.0] fg:[UIColor whiteColor] enabled:hasProf];
+    UIButton *bSkipAll = [self makeWideButton:@"完成全部主线教程并存档" tag:111 bg:[UIColor colorWithRed:0.22 green:0.56 blue:0.82 alpha:1.0] fg:[UIColor whiteColor] enabled:hasProf];
     [self.contentStack addArrangedSubview:[self makeButtonPair:bSkipCur right:bSkipAll]];
 
     [self.contentStack addArrangedSubview:[self makeSectionHeader:@"局内战斗与沙盒"]];
@@ -692,7 +857,7 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
                                                       enabled:inBoard]];
 
     [self.contentStack addArrangedSubview:[self buildSwitchRow:@"锁定无限阳光"
-                                                      subtitle:@"仅对局中维持 9900"
+                                                      subtitle:@"仅普通战斗维持 9900"
                                                           isOn:pvz2_engine_get_lock_sun()
                                                            tag:201
                                                         action:@selector(onToggleBattleSwitch:)
@@ -759,11 +924,11 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     UIButton *bMow  = [self makeWideButton:@"移除全部小推车" tag:109 bg:[UIColor colorWithRed:0.42 green:0.38 blue:0.30 alpha:1.0] fg:[UIColor whiteColor] enabled:inBoard];
     [self.contentStack addArrangedSubview:[self makeButtonPair:bClrP right:bMow]];
 
-    UIButton *bFPS  = [self makeWideButton:@"切换 FPS 性能浮标" tag:106 bg:[UIColor colorWithRed:0.32 green:0.36 blue:0.44 alpha:1.0] fg:[UIColor whiteColor] enabled:inBoard];
-    [bFPS.heightAnchor constraintEqualToConstant:32].active = YES;
-    [self.contentStack addArrangedSubview:bFPS];
+    UIButton *bFPS     = [self makeWideButton:@"切换 FPS 性能浮标" tag:106 bg:[UIColor colorWithRed:0.32 green:0.36 blue:0.44 alpha:1.0] fg:[UIColor whiteColor] enabled:inBoard];
+    UIButton *bRestart = [self makeWideButton:@"安全重启应用(急救)" tag:112 bg:[UIColor colorWithRed:0.58 green:0.24 blue:0.24 alpha:1.0] fg:[UIColor whiteColor] enabled:YES];
+    [self.contentStack addArrangedSubview:[self makeButtonPair:bFPS right:bRestart]];
 
-    [self setStatus:inBoard ? @"当前对局已激活（状态=Playing），全部功能就绪" : @"等待进入对局开战（过场/选卡期间自动锁定防误触）" isError:NO];
+    [self setStatus:inBoard ? @"当前对局已激活（状态=Playing），全部功能就绪" : @"等待进入对局开战（过场/选卡/教程期自动保护防误触）" isError:NO];
 }
 
 - (void)buildCheatTab {
@@ -778,11 +943,11 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     banner.translatesAutoresizingMaskIntoConstraints = NO;
     [banner.heightAnchor constraintEqualToConstant:24].active = YES;
     if (bridgeOK) {
-        banner.text = @"内置强化桥接：已激活（已移除高危卡死开关，安全可用）";
+        banner.text = @"内置强化桥接：已激活（纯只读无锁回调 · 教程期自动全退避）";
         banner.backgroundColor = [UIColor colorWithRed:0.14 green:0.45 blue:0.24 alpha:0.65];
         banner.textColor = [UIColor colorWithRed:0.70 green:1.0 blue:0.78 alpha:1.0];
     } else {
-        banner.text = @"纯 dylib 模式（未打跳板）：其余 4 个分页全部完整可用";
+        banner.text = @"纯 dylib 模式（未打跳板）：其余 5 个分页全部完整可用";
         banner.backgroundColor = [UIColor colorWithRed:0.55 green:0.24 blue:0.14 alpha:0.65];
         banner.textColor = [UIColor colorWithRed:1.0 green:0.84 blue:0.72 alpha:1.0];
     }
@@ -839,16 +1004,17 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
                                                            enabled:bridgeOK]];
     }
 
-    [self setStatus:bridgeOK ? @"受新手教程护盾保护，教程期自动退避绝不卡死" : @"纯 dylib 模式下未激活跳板，其余 4 个分页不受影响" isError:!bridgeOK];
+    [self setStatus:bridgeOK ? @"跳板零 C++ 重入锁，新手教程期自动退避绝不卡死" : @"纯 dylib 模式下未激活跳板，其余 5 个分页不受影响" isError:!bridgeOK];
 }
 
 - (void)buildPlantTab {
     BOOL hasProf = pvz2_engine_has_profile();
+    BOOL inBoard = pvz2_engine_in_board();
     BOOL busy = pvz2_engine_is_plant_batch_running();
     int32_t totalPlants = pvz2_engine_get_registered_plant_count();
-    BOOL canBatch = (hasProf && totalPlants > 0 && !busy);
+    BOOL canBatch = (hasProf && !inBoard && totalPlants > 0 && !busy);
 
-    [self.contentStack addArrangedSubview:[self makeSectionHeader:[NSString stringWithFormat:@"全图鉴安全分帧养成（过滤后可用植物：%d 种）", totalPlants]]];
+    [self.contentStack addArrangedSubview:[self makeSectionHeader:[NSString stringWithFormat:@"全图鉴防卡顿分帧养成（可用植物：%d 种 · 仅大厅执行）", totalPlants]]];
 
     UIButton *bUnlockAll = [self makeWideButton:@"一键永久解锁全部植物" tag:701 bg:[UIColor colorWithRed:0.18 green:0.66 blue:0.38 alpha:1.0] fg:[UIColor whiteColor] enabled:canBatch];
     UIButton *bMaxLv5    = [self makeWideButton:@"全植物永久满 5 阶" tag:702 bg:[UIColor colorWithRed:0.94 green:0.62 blue:0.14 alpha:1.0] fg:[UIColor colorWithRed:0.10 green:0.10 blue:0.12 alpha:1.0] enabled:canBatch];
@@ -857,6 +1023,12 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     UIButton *bMaxPcs = [self makeWideButton:@"全植物碎片 9999" tag:703 bg:[UIColor colorWithRed:0.20 green:0.52 blue:0.88 alpha:1.0] fg:[UIColor whiteColor] enabled:canBatch];
     UIButton *bMaxAvt = [self makeWideButton:@"全装扮碎片 9999" tag:704 bg:[UIColor colorWithRed:0.60 green:0.34 blue:0.84 alpha:1.0] fg:[UIColor whiteColor] enabled:canBatch];
     [self.contentStack addArrangedSubview:[self makeButtonPair:bMaxPcs right:bMaxAvt]];
+
+    if (busy) {
+        UIButton *bStop = [self makeWideButton:@"中止当前批量写入" tag:709 bg:[UIColor colorWithRed:0.82 green:0.24 blue:0.22 alpha:1.0] fg:[UIColor whiteColor] enabled:YES];
+        [bStop.heightAnchor constraintEqualToConstant:32].active = YES;
+        [self.contentStack addArrangedSubview:bStop];
+    }
 
     [self.contentStack addArrangedSubview:[self makeSectionHeader:@"指定单株植物精准养成（英文代号）"]];
 
@@ -880,7 +1052,15 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
                                                       numeric:YES
                                                       enabled:(hasProf && !busy)]];
 
-    [self setStatus:busy ? @"正在后台分帧批量写入中，请稍候..." : (hasProf ? @"已启用分帧防冻结与测试植物过滤（建议先过新手教程或备份存档）" : @"等待进入大厅加载档案后再操作") isError:!hasProf];
+    if (busy) {
+        [self setStatus:@"正在平滑分帧写入中（每40ms/2株），请保持在大厅..." isError:NO];
+    } else if (inBoard) {
+        [self setStatus:@"战斗中已自动锁定全植物批处理，请退回大厅再批量修改" isError:NO];
+    } else if (!hasProf) {
+        [self setStatus:@"等待进入大厅加载档案后再操作" isError:YES];
+    } else {
+        [self setStatus:@"建议先前往「存档」页另存槽位，再一键拉满全植物" isError:NO];
+    }
 }
 
 - (void)buildPassTab {
@@ -1024,13 +1204,184 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     [bSendRw.heightAnchor constraintEqualToConstant:32].active = YES;
     [self.contentStack addArrangedSubview:bSendRw];
 
-    [self.contentStack addArrangedSubview:[self makeSectionHeader:pvz2_engine_get_backup_summary()]];
+    UIButton *bGoSlots = [self makeWideButton:@"前往「存档」分页：新开局 / 多存档自由切换" tag:416 bg:[UIColor colorWithRed:0.32 green:0.48 blue:0.36 alpha:1.0] fg:[UIColor whiteColor] enabled:YES];
+    [bGoSlots.heightAnchor constraintEqualToConstant:32].active = YES;
+    [self.contentStack addArrangedSubview:bGoSlots];
 
-    UIButton *bBak = [self makeWideButton:@"一键备份本地存档" tag:414 bg:[UIColor colorWithRed:0.22 green:0.56 blue:0.40 alpha:1.0] fg:[UIColor whiteColor] enabled:YES];
-    UIButton *bRes = [self makeWideButton:@"还原备份存档" tag:415 bg:[UIColor colorWithRed:0.76 green:0.28 blue:0.24 alpha:1.0] fg:[UIColor whiteColor] enabled:YES];
-    [self.contentStack addArrangedSubview:[self makeButtonPair:bBak right:bRes]];
+    [self setStatus:hasProf ? @"已读取当前存档，支持货币/道具/万能发奖" : @"进入大厅后解锁全部档案修改；「存档」页随时可切换" isError:NO];
+}
 
-    [self setStatus:hasProf ? @"已读取当前存档，支持货币/道具/万能发奖与本地备份" : @"进入大厅后解锁全部档案修改；备份功能随时可用" isError:NO];
+#pragma mark - 分页5：多存档管理 & 一键新开局
+
+- (void)buildSaveSlotTab {
+    NSArray<NSDictionary<NSString *, id> *> *slots = pvz2_engine_list_save_slots();
+    self.cachedSlots = slots;
+
+    NSString *activeName = @"未命名存档";
+    for (NSDictionary *s in slots) {
+        if ([s[@"active"] boolValue]) {
+            activeName = s[@"name"] ?: activeName;
+            break;
+        }
+    }
+
+    UILabel *banner = [[UILabel alloc] init];
+    banner.font = [UIFont boldSystemFontOfSize:11.5];
+    banner.textAlignment = NSTextAlignmentCenter;
+    banner.layer.cornerRadius = 6;
+    banner.clipsToBounds = YES;
+    banner.translatesAutoresizingMaskIntoConstraints = NO;
+    [banner.heightAnchor constraintEqualToConstant:26].active = YES;
+    banner.text = [NSString stringWithFormat:@"当前游玩：%@  |  共 %lu 个存档槽位", activeName, (unsigned long)slots.count];
+    banner.backgroundColor = [UIColor colorWithRed:0.14 green:0.45 blue:0.24 alpha:0.65];
+    banner.textColor = [UIColor colorWithRed:0.78 green:1.0 blue:0.84 alpha:1.0];
+    [self.contentStack addArrangedSubview:banner];
+
+    [self.contentStack addArrangedSubview:[self makeSectionHeader:@"新开局 & 另存槽位（自动保护旧档 · 零覆写重启）"]];
+
+    UITextField *tfName = [self makeTextField:@"" placeholder:@"输入新存档名称（可留空自动命名）" numeric:NO enabled:YES];
+    [tfName.heightAnchor constraintEqualToConstant:30].active = YES;
+    self.tfNewSlotName = tfName;
+    [self.contentStack addArrangedSubview:tfName];
+
+    UIButton *bNewGame = [self makeWideButton:@"一键新开局（全新存档并重启）" tag:801 bg:[UIColor colorWithRed:0.92 green:0.54 blue:0.12 alpha:1.0] fg:[UIColor whiteColor] enabled:YES];
+    UIButton *bSnap    = [self makeWideButton:@"另存当前存档为新槽位" tag:802 bg:[UIColor colorWithRed:0.18 green:0.64 blue:0.38 alpha:1.0] fg:[UIColor whiteColor] enabled:YES];
+    [self.contentStack addArrangedSubview:[self makeButtonPair:bNewGame right:bSnap]];
+
+    UIButton *bSync    = [self makeWideButton:@"同步保存当前进度到本槽位" tag:803 bg:[UIColor colorWithRed:0.22 green:0.48 blue:0.78 alpha:1.0] fg:[UIColor whiteColor] enabled:YES];
+    UIButton *bRefresh = [self makeWideButton:@"刷新槽位列表" tag:804 bg:[UIColor colorWithRed:0.34 green:0.38 blue:0.44 alpha:1.0] fg:[UIColor whiteColor] enabled:YES];
+    [self.contentStack addArrangedSubview:[self makeButtonPair:bSync right:bRefresh]];
+
+    [self.contentStack addArrangedSubview:[self makeSectionHeader:pvz2_engine_get_save_dir_summary()]];
+
+    for (NSUInteger i = 0; i < slots.count; i++) {
+        [self.contentStack addArrangedSubview:[self buildSlotCard:slots[i] index:i]];
+    }
+
+    [self setStatus:@"切换或新开局均会自动先保全当前进度再重启，重开游戏即生效" isError:NO];
+}
+
+- (UIView *)buildSlotCard:(NSDictionary<NSString *, id> *)slot index:(NSUInteger)idx {
+    BOOL isActive = [slot[@"active"] boolValue];
+    BOOL isFresh  = [slot[@"isFresh"] boolValue];
+    NSString *name = slot[@"name"] ?: @"未命名存档";
+    NSString *updated = slot[@"updatedAt"] ?: @"--";
+    NSInteger coins = [slot[@"coins"] integerValue];
+    NSInteger gems  = [slot[@"gems"] integerValue];
+    NSInteger tut   = [slot[@"tutorialState"] integerValue];
+    NSInteger fCnt  = [slot[@"fileCount"] integerValue];
+    double kb       = [slot[@"sizeKB"] doubleValue];
+
+    UIView *card = [[UIView alloc] init];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = isActive
+        ? [UIColor colorWithRed:0.12 green:0.24 blue:0.17 alpha:0.95]
+        : [UIColor colorWithWhite:1.0 alpha:0.06];
+    card.layer.cornerRadius = 8;
+    card.layer.borderWidth = isActive ? 1.2 : 0.7;
+    card.layer.borderColor = isActive
+        ? [UIColor colorWithRed:0.34 green:0.88 blue:0.46 alpha:0.85].CGColor
+        : [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+
+    UILabel *nameLbl = [[UILabel alloc] init];
+    nameLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    nameLbl.text = isActive ? [NSString stringWithFormat:@"[当前] %@", name] : name;
+    nameLbl.font = [UIFont boldSystemFontOfSize:12.5];
+    nameLbl.textColor = isActive
+        ? [UIColor colorWithRed:0.65 green:1.0 blue:0.74 alpha:1.0]
+        : [UIColor whiteColor];
+    [card addSubview:nameLbl];
+
+    NSString *metaText = nil;
+    if (isFresh && fCnt == 0) {
+        metaText = [NSString stringWithFormat:@"全新空白存档  ·  创建于 %@", updated];
+    } else if (coins >= 0 && gems >= 0) {
+        metaText = [NSString stringWithFormat:@"金币:%ld  钻:%ld  主线:%ld/18  (%ld文件 %.0fKB · %@)",
+                    (long)coins, (long)gems, (long)MAX(0, tut), (long)fCnt, kb, updated];
+    } else {
+        metaText = [NSString stringWithFormat:@"%ld 个存档文件 (%.1f KB)  ·  更新于 %@", (long)fCnt, kb, updated];
+    }
+
+    UILabel *metaLbl = [[UILabel alloc] init];
+    metaLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    metaLbl.text = metaText;
+    metaLbl.font = [UIFont systemFontOfSize:10.5];
+    metaLbl.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
+    metaLbl.numberOfLines = 2;
+    [card addSubview:metaLbl];
+
+    if (isActive) {
+        UIButton *bSyncNow = [self makeSmallButton:@"同步"
+                                               tag:803
+                                                bg:[UIColor colorWithRed:0.20 green:0.60 blue:0.36 alpha:1.0]
+                                                fg:[UIColor whiteColor]
+                                           enabled:YES];
+        UIButton *bRename  = [self makeSmallButton:@"改名"
+                                               tag:805
+                                                bg:[UIColor colorWithRed:0.34 green:0.44 blue:0.62 alpha:1.0]
+                                                fg:[UIColor whiteColor]
+                                           enabled:YES];
+        [card addSubview:bSyncNow];
+        [card addSubview:bRename];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [bSyncNow.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-8],
+            [bSyncNow.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+            [bSyncNow.widthAnchor constraintEqualToConstant:44],
+            [bSyncNow.heightAnchor constraintEqualToConstant:28],
+
+            [bRename.trailingAnchor constraintEqualToAnchor:bSyncNow.leadingAnchor constant:-5],
+            [bRename.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+            [bRename.widthAnchor constraintEqualToConstant:44],
+            [bRename.heightAnchor constraintEqualToConstant:28],
+
+            [nameLbl.topAnchor constraintEqualToAnchor:card.topAnchor constant:8],
+            [nameLbl.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:10],
+            [nameLbl.trailingAnchor constraintLessThanOrEqualToAnchor:bRename.leadingAnchor constant:-8],
+
+            [metaLbl.topAnchor constraintEqualToAnchor:nameLbl.bottomAnchor constant:3],
+            [metaLbl.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:10],
+            [metaLbl.trailingAnchor constraintLessThanOrEqualToAnchor:bRename.leadingAnchor constant:-8],
+            [metaLbl.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-8],
+        ]];
+    } else {
+        // tag 编码: 2000 + idx = 切换; 3000 + idx = 删除
+        UIButton *bSwitch = [self makeSmallButton:@"切换"
+                                              tag:(NSInteger)(2000 + idx)
+                                               bg:[UIColor colorWithRed:0.20 green:0.52 blue:0.88 alpha:1.0]
+                                               fg:[UIColor whiteColor]
+                                          enabled:YES];
+        UIButton *bDel    = [self makeSmallButton:@"删"
+                                              tag:(NSInteger)(3000 + idx)
+                                               bg:[UIColor colorWithRed:0.68 green:0.22 blue:0.22 alpha:1.0]
+                                               fg:[UIColor whiteColor]
+                                          enabled:YES];
+        [card addSubview:bSwitch];
+        [card addSubview:bDel];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [bDel.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-8],
+            [bDel.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+            [bDel.widthAnchor constraintEqualToConstant:30],
+            [bDel.heightAnchor constraintEqualToConstant:28],
+
+            [bSwitch.trailingAnchor constraintEqualToAnchor:bDel.leadingAnchor constant:-5],
+            [bSwitch.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+            [bSwitch.widthAnchor constraintEqualToConstant:48],
+            [bSwitch.heightAnchor constraintEqualToConstant:28],
+
+            [nameLbl.topAnchor constraintEqualToAnchor:card.topAnchor constant:8],
+            [nameLbl.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:10],
+            [nameLbl.trailingAnchor constraintLessThanOrEqualToAnchor:bSwitch.leadingAnchor constant:-8],
+
+            [metaLbl.topAnchor constraintEqualToAnchor:nameLbl.bottomAnchor constant:3],
+            [metaLbl.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:10],
+            [metaLbl.trailingAnchor constraintLessThanOrEqualToAnchor:bSwitch.leadingAnchor constant:-8],
+            [metaLbl.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-8],
+        ]];
+    }
+
+    return card;
 }
 
 #pragma mark - 交互事件
@@ -1041,7 +1392,7 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
         if (pvz2_engine_in_board() && self.tfSun) {
             self.tfSun.text = [NSString stringWithFormat:@"%d", pvz2_engine_get_sun()];
         }
-        [self setStatus:sw.isOn ? @"已开启无限阳光自动维持 (9900，教程期自动退避)" : @"已关闭阳光锁定" isError:NO];
+        [self setStatus:sw.isOn ? @"已开启无限阳光自动维持 (9900，教程/小游戏期自动避让)" : @"已关闭阳光锁定" isError:NO];
     } else if (sw.tag == 202) {
         BOOL ok = pvz2_engine_set_wave_paused(sw.isOn);
         [self setStatus:ok ? (sw.isOn ? @"已暂停僵尸波次刷新" : @"已恢复僵尸波次刷新") : @"当前未处于正式战斗中" isError:!ok];
@@ -1054,7 +1405,7 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 - (void)onToggleCheatFlag:(UISwitch *)sw {
     PvZ2CheatFlags flag = (PvZ2CheatFlags)sw.tag;
     pvz2_engine_set_cheat_flag(flag, sw.isOn);
-    [self setStatus:sw.isOn ? @"已开启该强化开关（实时生效）" : @"已关闭该强化开关" isError:NO];
+    [self setStatus:sw.isOn ? @"已开启该强化开关（教程期自动退避）" : @"已关闭该强化开关" isError:NO];
 }
 
 - (void)onTogglePassSwitch:(UISwitch *)sw {
@@ -1087,17 +1438,17 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 
 - (void)startPlantBatch:(PvZ2PlantBatchOp)op param:(int32_t)param label:(NSString *)label {
     __weak typeof(self) weakSelf = self;
-    [self setStatus:[NSString stringWithFormat:@"开始分帧%@...", label] isError:NO];
+    [self setStatus:[NSString stringWithFormat:@"开始平滑分帧%@...", label] isError:NO];
     pvz2_engine_run_plant_batch(op, param, ^(int32_t done, int32_t total) {
         __strong typeof(weakSelf) s = weakSelf;
         if (s) {
-            [s setStatus:[NSString stringWithFormat:@"%@中 %d / %d（防卡死分帧执行）", label, done, total] isError:NO];
+            [s setStatus:[NSString stringWithFormat:@"%@中 %d / %d（每40ms/2株防卡顿）", label, done, total] isError:NO];
         }
     }, ^(int32_t processed, BOOL ok) {
         __strong typeof(weakSelf) s = weakSelf;
         if (s) {
             if (s.selectedTab == 2) [s rebuildTabContent];
-            [s setStatus:ok ? [NSString stringWithFormat:@"%@完成，共处理 %d 株植物并已落盘", label, processed] : @"批量操作未执行（档案未就绪或正在运行）" isError:!ok];
+            [s setStatus:ok ? [NSString stringWithFormat:@"%@完成，共处理 %d 株植物并已落盘", label, processed] : @"批量操作已中止或未执行（请在大厅操作）" isError:!ok];
         }
     });
     if (self.selectedTab == 2) [self rebuildTabContent];
@@ -1105,7 +1456,55 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 
 - (void)onTapAction:(UIButton *)btn {
     [self.overlayView endEditing:YES];
-    switch (btn.tag) {
+    NSInteger tag = btn.tag;
+
+    // 多存档槽位动态按钮：2000+idx 切换，3000+idx 删除
+    if (tag >= 2000 && tag < 3000) {
+        NSUInteger idx = (NSUInteger)(tag - 2000);
+        if (idx < self.cachedSlots.count) {
+            NSDictionary *slot = self.cachedSlots[idx];
+            NSString *slotId = slot[@"slotId"];
+            NSString *slotName = slot[@"name"] ?: slotId;
+            __weak typeof(self) weakSelf = self;
+            [self showConfirmTitle:@"确认切换存档？"
+                           message:[NSString stringWithFormat:@"将先自动保存你当前正在玩的进度，再切换至「%@」并立即安全退出应用。\n\n退出后重新点桌面图标打开游戏即可加载目标存档，绝不丢失旧进度。", slotName]
+                       confirmText:@"保存并切换重启"
+                      confirmColor:[UIColor colorWithRed:0.20 green:0.52 blue:0.88 alpha:1.0]
+                         onConfirm:^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s) return;
+                NSString *msg = nil;
+                BOOL ok = pvz2_engine_switch_to_slot(slotId, YES, &msg);
+                [s setStatus:msg ?: (ok ? @"正在切换并重启..." : @"切换失败") isError:!ok];
+            }];
+        }
+        return;
+    }
+
+    if (tag >= 3000 && tag < 4000) {
+        NSUInteger idx = (NSUInteger)(tag - 3000);
+        if (idx < self.cachedSlots.count) {
+            NSDictionary *slot = self.cachedSlots[idx];
+            NSString *slotId = slot[@"slotId"];
+            NSString *slotName = slot[@"name"] ?: slotId;
+            __weak typeof(self) weakSelf = self;
+            [self showConfirmTitle:@"确认删除存档槽位？"
+                           message:[NSString stringWithFormat:@"确定要永久删除槽位「%@」吗？此操作无法撤销。", slotName]
+                       confirmText:@"确认删除"
+                      confirmColor:[UIColor colorWithRed:0.78 green:0.22 blue:0.22 alpha:1.0]
+                         onConfirm:^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s) return;
+                NSString *msg = nil;
+                BOOL ok = pvz2_engine_delete_save_slot(slotId, &msg);
+                [s rebuildTabContent];
+                [s setStatus:msg ?: (ok ? @"已删除" : @"删除失败") isError:!ok];
+            }];
+        }
+        return;
+    }
+
+    switch (tag) {
         // 战斗 & 沙盒 & 教程急救
         case 101: {
             int32_t val = (int32_t)[self.tfSun.text longLongValue];
@@ -1144,17 +1543,31 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
         case 110: {
             BOOL ok = pvz2_engine_finish_current_tutorial();
             [self rebuildTabContent];
-            [self setStatus:ok ? @"已强制结束当前卡住的教程并通知放行" : @"未获取到存档" isError:!ok];
+            [self setStatus:ok ? @"已强制结束当前卡住的教程并落盘（如仍被遮罩请点右侧急救重启）" : @"未获取到存档" isError:!ok];
             break;
         }
         case 111: {
             BOOL ok = pvz2_engine_skip_all_main_tutorials();
             [self rebuildTabContent];
-            [self setStatus:ok ? @"已标记全部主线新手教程完成并存档（重进地图彻底跳过）" : @"未获取到存档" isError:!ok];
+            [self setStatus:ok ? @"已标记主线教程全完成并落盘（点右侧急救重启可立刻生效）" : @"未获取到存档" isError:!ok];
+            break;
+        }
+        case 112: {
+            __weak typeof(self) weakSelf = self;
+            [self showConfirmTitle:@"立即安全重启应用？"
+                           message:@"将先尝试保存当前进度，随后干净退出应用（不触发异常回写）。重新点桌面图标进入即可脱困。"
+                       confirmText:@"立即重启"
+                      confirmColor:[UIColor colorWithRed:0.82 green:0.32 blue:0.20 alpha:1.0]
+                         onConfirm:^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (s) [s setStatus:@"正在保存并安全重启..." isError:NO];
+                pvz2_engine_save_profile();
+                pvz2_engine_restart_app_cleanly();
+            }];
             break;
         }
 
-        // 安全强化一键开关（不含任何破坏流程/吞弹窗的开关）
+        // 安全强化一键开关
         case 301: {
             PvZ2CheatFlags rec = PvZ2CheatFlagFreePlanting |
                                  PvZ2CheatFlagUnlimitedPlantfood |
@@ -1212,8 +1625,12 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
             [self setStatus:ok ? [NSString stringWithFormat:@"已为 %@ 设置 %d 装扮碎片", nm, cnt] : @"设置失败，请检查代号" isError:!ok];
             break;
         }
+        case 709:
+            pvz2_engine_cancel_plant_batch();
+            [self setStatus:@"正在中止批量写入..." isError:NO];
+            break;
 
-        // 通行证
+        // 战令/通行证
         case 501: {
             int32_t lv = (int32_t)[self.tfBOLevel.text longLongValue];
             BOOL ok = pvz2_engine_set_battle_order_level(lv);
@@ -1248,7 +1665,7 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
             break;
         }
 
-        // 资源、万能发奖与备份
+        // 资源、万能发奖
         case 401: {
             int32_t v = (int32_t)[self.tfCoins.text longLongValue];
             BOOL ok = pvz2_engine_set_coins(v);
@@ -1334,17 +1751,58 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
             [self setStatus:ok ? [NSString stringWithFormat:@"已发放 %@ (%@) x%d 并存档", t, it.length ? it : @"默认", cnt] : @"发奖失败，请检查类型与数量" isError:!ok];
             break;
         }
-        case 414: {
-            NSString *msg = nil;
-            BOOL ok = pvz2_engine_backup_save(&msg);
+        case 416: {
+            self.selectedTab = 5;
+            self.tabControl.selectedSegmentIndex = 5;
             [self rebuildTabContent];
-            [self setStatus:msg ?: (ok ? @"备份成功" : @"备份失败") isError:!ok];
             break;
         }
-        case 415: {
+
+        // 多存档管理与一键新开局
+        case 801: {
+            NSString *customName = [self.tfNewSlotName.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            NSString *displayName = customName.length > 0 ? customName : @"自动编号新开局";
+            __weak typeof(self) weakSelf = self;
+            [self showConfirmTitle:@"确认开启全新存档（新开局）？"
+                           message:[NSString stringWithFormat:@"1. 会先自动把你当前正在玩的进度完整保存回原存档槽位，旧存档绝不丢失。\n2. 创建全新空白槽位「%@」并清理当前进度与对局快照。\n3. 立即安全退出应用，重开游戏即进入全新开局，日后随时可在此页切回旧档。", displayName]
+                       confirmText:@"保护旧档并新开局"
+                      confirmColor:[UIColor colorWithRed:0.92 green:0.54 blue:0.12 alpha:1.0]
+                         onConfirm:^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s) return;
+                NSString *msg = nil;
+                BOOL ok = pvz2_engine_start_new_game_slot(customName, YES, &msg);
+                [s setStatus:msg ?: (ok ? @"正在安全重启进入新开局..." : @"新开局创建失败") isError:!ok];
+            }];
+            break;
+        }
+        case 802: {
+            NSString *customName = [self.tfNewSlotName.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
             NSString *msg = nil;
-            BOOL ok = pvz2_engine_restore_save(&msg);
-            [self setStatus:msg ?: (ok ? @"还原成功" : @"还原失败") isError:!ok];
+            BOOL ok = pvz2_engine_create_snapshot_slot(customName, &msg);
+            [self rebuildTabContent];
+            [self setStatus:msg ?: (ok ? @"已另存新槽位" : @"另存失败") isError:!ok];
+            break;
+        }
+        case 803: {
+            NSString *msg = nil;
+            BOOL ok = pvz2_engine_save_current_to_active_slot(&msg);
+            [self rebuildTabContent];
+            [self setStatus:msg ?: (ok ? @"同步成功" : @"同步失败") isError:!ok];
+            break;
+        }
+        case 804: {
+            [self rebuildTabContent];
+            [self setStatus:@"存档槽位列表已刷新" isError:NO];
+            break;
+        }
+        case 805: {
+            NSString *newName = [self.tfNewSlotName.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            NSString *activeId = pvz2_engine_get_active_slot_id();
+            NSString *msg = nil;
+            BOOL ok = pvz2_engine_rename_save_slot(activeId ?: @"", newName, &msg);
+            [self rebuildTabContent];
+            [self setStatus:msg ?: (ok ? @"已重命名当前存档" : @"请在上方输入框填写新名称后再点改名") isError:!ok];
             break;
         }
         default:
@@ -1357,15 +1815,22 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 __attribute__((constructor))
 static void pvz2_mod_entry(void) {
     @autoreleasepool {
+        // 第 1 步（最关键）：在 main() 与游戏读档之前，立即消费落地待切换/新开局事务
+        pvz2_engine_apply_pending_save_switch_at_launch();
+
+        // 第 2 步：延后至引擎完成主画面初始化后再挂载悬浮球，绝不抢占首屏隐私/登录/加载流程
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [[PvZ2ModOverlay shared] installWhenReady];
+        });
+
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
                                                           object:nil
                                                            queue:[NSOperationQueue mainQueue]
                                                       usingBlock:^(NSNotification * _Nonnull note) {
-            [[PvZ2ModOverlay shared] installWhenReady];
+            if ([PvZ2ModOverlay shared].installed) {
+                [[PvZ2ModOverlay shared] installWhenReady];
+            }
         }];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            [[PvZ2ModOverlay shared] installWhenReady];
-        });
     }
 }

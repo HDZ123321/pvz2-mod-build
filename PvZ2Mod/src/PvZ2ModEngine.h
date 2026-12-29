@@ -1,6 +1,6 @@
 //
 // PvZ2ModEngine.h
-// 植物大战僵尸2 国服 v4.3.3 (com.popcap.ios.chs.PVZ2 arm64) 终极防卡死稳定引擎 v3.1
+// 植物大战僵尸2 国服 v4.3.3 (com.popcap.ios.chs.PVZ2 arm64) 防卡死稳定引擎 + 多存档/新开局管理器 v3.2
 //
 
 #import <Foundation/Foundation.h>
@@ -57,13 +57,19 @@ typedef struct {
 extern "C" {
 #endif
 
-/// 初始化运行时引擎（被动注册跳板回调、清洗旧版高危残留位、启动受保护阳光定时器）
+/// 启动最早阶段（constructor）调用：在游戏读取 pp.dat 前安全落地待生效的新开局或切档事务
+void pvz2_engine_apply_pending_save_switch_at_launch(void);
+
+/// 检查游戏主引擎（gLawnApp）是否已经初始化完毕
+BOOL pvz2_engine_is_app_ready(void);
+
+/// 初始化运行时引擎（被动注册跳板回调、清洗旧版高危残留位、启动受保护低开销主线程巡检）
 void pvz2_engine_init(void);
 
 /// 是否检测到主二进制已写入 CheatManager 静态跳板补丁
 BOOL pvz2_engine_is_cheat_bridge_active(void);
 
-/// 新手教程防卡死自动护盾（默认开启：检测到新手教程期间自动临时让位，防止教程卡死）
+/// 新手教程防卡死自动护盾（默认开启：检测到新手教程期间自动全量退避，防止教程卡死）
 BOOL pvz2_engine_get_tutorial_guard(void);
 void pvz2_engine_set_tutorial_guard(BOOL enabled);
 
@@ -102,9 +108,10 @@ float pvz2_engine_get_time_scale(void);
 void pvz2_engine_set_time_scale(float scale);
 BOOL pvz2_engine_toggle_fps(void);
 
-/// 植物永久养成全家桶（分帧异步批处理，零冻结卡顿 + 内部占位植物过滤）
+/// 植物永久养成全家桶（分帧异步批处理，零冻结卡顿 + 内部占位植物过滤 + 支持中断）
 int32_t pvz2_engine_get_registered_plant_count(void);
 BOOL pvz2_engine_is_plant_batch_running(void);
+void pvz2_engine_cancel_plant_batch(void);
 void pvz2_engine_run_plant_batch(PvZ2PlantBatchOp op,
                                  int32_t paramCount,
                                  void (^ _Nullable progress)(int32_t done, int32_t total),
@@ -142,7 +149,19 @@ BOOL pvz2_engine_add_reward(NSString *typeName, NSString *itemName, int32_t coun
 BOOL pvz2_engine_save_profile(void);
 BOOL pvz2_engine_unlock_all_levels(void);
 
-/// 本地存档（pp.dat）一键备份与还原
+/// 多槽位存档管理器 & 一键新开局（自动保护原存档 + 全关联文件快照 + 双保险无覆写重启）
+NSArray<NSDictionary<NSString *, id> *> *pvz2_engine_list_save_slots(void);
+NSString * _Nullable pvz2_engine_get_active_slot_id(void);
+NSString *pvz2_engine_get_save_dir_summary(void);
+BOOL pvz2_engine_save_current_to_active_slot(NSString * _Nullable * _Nullable outMsg);
+BOOL pvz2_engine_create_snapshot_slot(NSString * _Nullable customName, NSString * _Nullable * _Nullable outMsg);
+BOOL pvz2_engine_start_new_game_slot(NSString * _Nullable customName, BOOL restartNow, NSString * _Nullable * _Nullable outMsg);
+BOOL pvz2_engine_switch_to_slot(NSString *slotId, BOOL restartNow, NSString * _Nullable * _Nullable outMsg);
+BOOL pvz2_engine_rename_save_slot(NSString *slotId, NSString *newName, NSString * _Nullable * _Nullable outMsg);
+BOOL pvz2_engine_delete_save_slot(NSString *slotId, NSString * _Nullable * _Nullable outMsg);
+void pvz2_engine_restart_app_cleanly(void);
+
+/// 兼容旧接口：单文件备份与还原
 NSString *pvz2_engine_get_backup_summary(void);
 BOOL pvz2_engine_backup_save(NSString * _Nullable * _Nullable outMsg);
 BOOL pvz2_engine_restore_save(NSString * _Nullable * _Nullable outMsg);

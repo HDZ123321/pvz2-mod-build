@@ -1,8 +1,8 @@
 Package: com.pvz2mod.chs.floating
-Name: PvZ2 Floating Mod Menu Stable Ultimate (4.3.3)
-Version: 3.1.0
+Name: PvZ2 Floating Mod Menu Multi-Save Stable (4.3.3)
+Version: 3.2.0
 Architecture: iphoneos-arm64
-Description: Crash/freeze-proof ultimate floating ball mod menu for Plants vs. Zombies 2 CN v4.3.3 (Passthrough Window, Tutorial Anti-Freeze Guard & Skip, Framed Async Plant Upgrade, 21 Safe Cheats, BattleOrder & PVP Pass, MonthCard/VIP, Universal Reward, Save Backup).
+Description: Zero-Substrate floating ball mod menu for Plants vs. Zombies 2 CN v4.3.3 with Multi-Slot Save Switcher, One-Tap New Game, and deep anti-freeze hardening.
 Maintainer: LocalWorkbench
 Author: LocalWorkbench
 Section: Tweaks
