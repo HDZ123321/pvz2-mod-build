@@ -2,6 +2,11 @@ name: Build PvZ2Mod iOS Dylib
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner label'
+        required: false
+        default: 'macos-14'
   push:
     paths:
       - 'PvZ2Mod/**'
@@ -9,7 +14,7 @@ on:
 
 jobs:
   build-ios:
-    runs-on: macos-15
+    runs-on: ${{ github.event.inputs.runner || 'macos-14' }}
     steps:
       - uses: actions/checkout@v4
 
