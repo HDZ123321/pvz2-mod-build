@@ -12,14 +12,16 @@
 
 #import "PvZ2ModEngine.h"
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
 
-#pragma mark - 防卡死独立穿透窗口
+#pragma mark - 防卡死独立穿透窗口（V33 独立类名，彻底避免底包旧版 dylib 同名类冲突）
 
-@interface PvZ2PassthroughWindow : UIWindow
+@interface PvZ2PassthroughWindowV33 : UIWindow
 @property (nonatomic, assign) BOOL allowKeyWindow;
 @end
 
-@implementation PvZ2PassthroughWindow
+@implementation PvZ2PassthroughWindowV33
 
 - (BOOL)canBecomeKeyWindow {
     return self.allowKeyWindow;
@@ -35,11 +37,11 @@
 
 @end
 
-@interface PvZ2PassthroughRootVC : UIViewController
+@interface PvZ2PassthroughRootVCV33 : UIViewController
 @property (nonatomic, copy) void (^onLayoutChange)(void);
 @end
 
-@implementation PvZ2PassthroughRootVC
+@implementation PvZ2PassthroughRootVCV33
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -115,8 +117,8 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 
 #pragma mark - 悬浮球与六分页面板控制器
 
-@interface PvZ2ModOverlay : NSObject <UITextFieldDelegate, UIGestureRecognizerDelegate>
-@property (nonatomic, strong) PvZ2PassthroughWindow *hudWindow;
+@interface PvZ2ModOverlayV33 : NSObject <UITextFieldDelegate, UIGestureRecognizerDelegate>
+@property (nonatomic, strong) PvZ2PassthroughWindowV33 *hudWindow;
 @property (nonatomic, weak)   UIWindow *savedGameWindow;
 @property (nonatomic, strong) UIButton *floatButton;
 @property (nonatomic, strong) UIView *overlayView;
@@ -152,15 +154,108 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 @property (nonatomic, strong) UITextField *tfNewSlotName;
 @end
 
-@implementation PvZ2ModOverlay
+@implementation PvZ2ModOverlayV33
 
 + (instancetype)shared {
-    static PvZ2ModOverlay *inst = nil;
+    static PvZ2ModOverlayV33 *inst = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        inst = [[PvZ2ModOverlay alloc] init];
+        inst = [[PvZ2ModOverlayV33 alloc] init];
     });
     return inst;
+}
+
+/// 自动接管并静默清除底包中可能残留的任何旧版 PvZ2Mod.dylib 悬浮球、旧窗口与卡死定时器
+- (void)purgeLegacyOverlays {
+    @try {
+        SEL selShared  = NSSelectorFromString(@"shared");
+        SEL selDismiss = NSSelectorFromString(@"dismissPanel");
+        SEL selTimer   = NSSelectorFromString(@"keepFrontTimer");
+        SEL selFloat   = NSSelectorFromString(@"floatButton");
+        SEL selOverlay = NSSelectorFromString(@"overlayView");
+        SEL selPanel   = NSSelectorFromString(@"panelView");
+        SEL selHudWin  = NSSelectorFromString(@"hudWindow");
+
+        for (NSString *clsName in @[@"PvZ2ModOverlay", @"PvZ2ModOverlayV31", @"PvZ2ModOverlayV32"]) {
+            Class cls = NSClassFromString(clsName);
+            if (!cls || cls == [PvZ2ModOverlayV33 class]) continue;
+            if (![cls respondsToSelector:selShared]) continue;
+
+            id legacy = ((id (*)(id, SEL))objc_msgSend)(cls, selShared);
+            if (!legacy) continue;
+
+            if ([legacy respondsToSelector:selDismiss]) {
+                ((void (*)(id, SEL))objc_msgSend)(legacy, selDismiss);
+            }
+            if ([legacy respondsToSelector:selTimer]) {
+                id tm = ((id (*)(id, SEL))objc_msgSend)(legacy, selTimer);
+                if ([tm isKindOfClass:[NSTimer class]]) {
+                    [(NSTimer *)tm invalidate];
+                }
+            }
+            SEL viewSels[] = { selFloat, selOverlay, selPanel };
+            for (size_t i = 0; i < sizeof(viewSels) / sizeof(viewSels[0]); i++) {
+                SEL s = viewSels[i];
+                if ([legacy respondsToSelector:s]) {
+                    id v = ((id (*)(id, SEL))objc_msgSend)(legacy, s);
+                    if ([v isKindOfClass:[UIView class]]) {
+                        UIView *uv = (UIView *)v;
+                        uv.hidden = YES;
+                        uv.userInteractionEnabled = NO;
+                        [uv removeFromSuperview];
+                    }
+                }
+            }
+            if ([legacy respondsToSelector:selHudWin]) {
+                id hw = ((id (*)(id, SEL))objc_msgSend)(legacy, selHudWin);
+                if ([hw isKindOfClass:[UIWindow class]]) {
+                    UIWindow *uw = (UIWindow *)hw;
+                    uw.hidden = YES;
+                    uw.userInteractionEnabled = NO;
+                    if (@available(iOS 13.0, *)) {
+                        uw.windowScene = nil;
+                    }
+                }
+            }
+        }
+
+        // 同时清扫所有非 V33 窗口中残留的旧版穿透窗或旧版塞入主窗口的 "PvZ2" 悬浮按钮
+        NSMutableArray<UIWindow *> *allWins = [NSMutableArray array];
+        if (@available(iOS 13.0, *)) {
+            for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+                if ([sc isKindOfClass:[UIWindowScene class]]) {
+                    [allWins addObjectsFromArray:((UIWindowScene *)sc).windows];
+                }
+            }
+        }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        for (UIWindow *w in [UIApplication sharedApplication].windows) {
+            if (![allWins containsObject:w]) [allWins addObject:w];
+        }
+#pragma clang diagnostic pop
+
+        for (UIWindow *w in allWins) {
+            if (w == self.hudWindow) continue;
+            NSString *wCls = NSStringFromClass([w class]);
+            if ([wCls isEqualToString:@"PvZ2PassthroughWindow"]) {
+                w.hidden = YES;
+                w.userInteractionEnabled = NO;
+                continue;
+            }
+            for (UIView *sub in [w.subviews copy]) {
+                if (sub != self.floatButton && [sub isKindOfClass:[UIButton class]]) {
+                    NSString *t = [(UIButton *)sub currentTitle] ?: @"";
+                    if ([t isEqualToString:@"PvZ2"]) {
+                        sub.hidden = YES;
+                        [sub removeFromSuperview];
+                    }
+                }
+            }
+        }
+    } @catch (NSException *ex) {
+        (void)ex;
+    }
 }
 
 - (void)restoreGameKeyWindow {
@@ -175,6 +270,8 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 
 - (void)installWhenReady {
     dispatch_async(dispatch_get_main_queue(), ^{
+        [self purgeLegacyOverlays];
+
         // 已挂载后切前台绝不再反复改 hudWindow.hidden / windowScene，避免打断游戏或广告页面
         if (self.installed) {
             if (self.hudWindow && self.floatButton) {
@@ -199,15 +296,15 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
         pvz2_engine_init();
 
         if (!self.hudWindow) {
-            PvZ2PassthroughWindow *win = nil;
+            PvZ2PassthroughWindowV33 *win = nil;
             if (@available(iOS 13.0, *)) {
                 UIWindowScene *ws = pvz2_active_window_scene();
                 if (ws) {
-                    win = [[PvZ2PassthroughWindow alloc] initWithWindowScene:ws];
+                    win = [[PvZ2PassthroughWindowV33 alloc] initWithWindowScene:ws];
                 }
             }
             if (!win) {
-                win = [[PvZ2PassthroughWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+                win = [[PvZ2PassthroughWindowV33 alloc] initWithFrame:[UIScreen mainScreen].bounds];
             }
             win.backgroundColor = [UIColor clearColor];
             // 仅略高于 Normal 游戏主窗口，绝不压在 StatusBar / Alert / 键盘 / 实名 / 广告弹窗之上
@@ -215,7 +312,7 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
             win.opaque = NO;
             win.allowKeyWindow = NO;
 
-            PvZ2PassthroughRootVC *vc = [[PvZ2PassthroughRootVC alloc] init];
+            PvZ2PassthroughRootVCV33 *vc = [[PvZ2PassthroughRootVCV33 alloc] init];
             __weak typeof(self) weakSelf = self;
             vc.onLayoutChange = ^{
                 __strong typeof(weakSelf) strongSelf = weakSelf;
@@ -231,7 +328,7 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
         UIView *hostView = self.hudWindow.rootViewController.view;
         if (!self.floatButton) {
             BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
-            CGFloat sz = isPad ? 54.0 : 48.0;
+            CGFloat sz = isPad ? 56.0 : 50.0;
             CGFloat startX = MAX(12.0, hostView.bounds.size.width - sz - 10.0);
             CGFloat startY = MAX(60.0, hostView.bounds.size.height * 0.35);
 
@@ -240,15 +337,17 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
             btn.layer.cornerRadius = sz * 0.5;
             btn.layer.borderWidth = 2.0;
             btn.layer.borderColor = [UIColor colorWithRed:0.35 green:0.90 blue:0.42 alpha:0.95].CGColor;
-            btn.backgroundColor = [UIColor colorWithRed:0.08 green:0.14 blue:0.10 alpha:0.86];
+            btn.backgroundColor = [UIColor colorWithRed:0.08 green:0.14 blue:0.10 alpha:0.88];
             btn.layer.shadowColor = [UIColor blackColor].CGColor;
             btn.layer.shadowOpacity = 0.45;
             btn.layer.shadowOffset = CGSizeMake(0, 3);
             btn.layer.shadowRadius = 7;
-            btn.alpha = 0.78;
-            [btn setTitle:@"PvZ2" forState:UIControlStateNormal];
+            btn.alpha = 0.82;
+            btn.titleLabel.numberOfLines = 2;
+            btn.titleLabel.textAlignment = NSTextAlignmentCenter;
+            [btn setTitle:@"PvZ2\nv3.3" forState:UIControlStateNormal];
             [btn setTitleColor:[UIColor colorWithRed:1.0 green:0.88 blue:0.30 alpha:1.0] forState:UIControlStateNormal];
-            btn.titleLabel.font = [UIFont boldSystemFontOfSize:isPad ? 14 : 13];
+            btn.titleLabel.font = [UIFont boldSystemFontOfSize:isPad ? 12.0 : 11.0];
             [btn addTarget:self action:@selector(onTapFloatButton) forControlEvents:UIControlEventTouchUpInside];
 
             UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onPanFloatButton:)];
@@ -260,6 +359,14 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 
         [self clampFloatButtonInView:hostView snapToEdge:NO];
         self.installed = YES;
+
+        // 挂载后延迟再清扫两次，防止旧版 dylib 定时器稍晚挂载出来的按钮残留在屏幕上
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self purgeLegacyOverlays];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self purgeLegacyOverlays];
+        });
     });
 }
 
@@ -325,6 +432,7 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 
 - (void)showPanel {
     if (!self.hudWindow) return;
+    [self purgeLegacyOverlays];
     UIView *hostView = self.hudWindow.rootViewController.view;
     if (!hostView) return;
 
@@ -340,8 +448,8 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     [overlay addGestureRecognizer:bgTap];
 
     BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
-    CGFloat cardW = MIN(isPad ? 520.0 : 460.0, hostView.bounds.size.width - 20.0);
-    CGFloat cardH = MIN(hostView.bounds.size.height - 20.0, isPad ? 580.0 : 362.0);
+    CGFloat cardW = MIN(isPad ? 520.0 : 464.0, hostView.bounds.size.width - 20.0);
+    CGFloat cardH = MIN(hostView.bounds.size.height - 20.0, isPad ? 580.0 : 364.0);
 
     UIView *card = [[UIView alloc] init];
     card.translatesAutoresizingMaskIntoConstraints = NO;
@@ -365,10 +473,21 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
 
     UILabel *title = [[UILabel alloc] init];
     title.translatesAutoresizingMaskIntoConstraints = NO;
-    title.text = @"PvZ2 4.3.3 稳定多档版 v3.2";
-    title.font = [UIFont boldSystemFontOfSize:14.5];
+    title.text = @"PvZ2 4.3.3 多档防卡版 v3.3";
+    title.font = [UIFont boldSystemFontOfSize:14.0];
     title.textColor = [UIColor colorWithRed:1.0 green:0.88 blue:0.30 alpha:1.0];
     [header addSubview:title];
+
+    UIButton *quickSaveBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    quickSaveBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    quickSaveBtn.tag = 416;
+    [quickSaveBtn setTitle:@"新开局 / 换存档" forState:UIControlStateNormal];
+    [quickSaveBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    quickSaveBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
+    quickSaveBtn.backgroundColor = [UIColor colorWithRed:0.90 green:0.52 blue:0.12 alpha:1.0];
+    quickSaveBtn.layer.cornerRadius = 6;
+    [quickSaveBtn addTarget:self action:@selector(onTapAction:) forControlEvents:UIControlEventTouchUpInside];
+    [header addSubview:quickSaveBtn];
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     closeBtn.translatesAutoresizingMaskIntoConstraints = NO;
@@ -378,7 +497,7 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     [closeBtn addTarget:self action:@selector(dismissPanel) forControlEvents:UIControlEventTouchUpInside];
     [header addSubview:closeBtn];
 
-    UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"战斗", @"强化", @"植物", @"战令", @"资源", @"存档"]];
+    UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"战斗", @"强化", @"植物", @"战令", @"资源", @"新局/档"]];
     seg.translatesAutoresizingMaskIntoConstraints = NO;
     if (self.selectedTab < 0 || self.selectedTab > 5) self.selectedTab = 0;
     seg.selectedSegmentIndex = self.selectedTab;
@@ -428,6 +547,10 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
         [title.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
         [closeBtn.trailingAnchor constraintEqualToAnchor:header.trailingAnchor],
         [closeBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [quickSaveBtn.trailingAnchor constraintEqualToAnchor:closeBtn.leadingAnchor constant:-10],
+        [quickSaveBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [quickSaveBtn.widthAnchor constraintEqualToConstant:104],
+        [quickSaveBtn.heightAnchor constraintEqualToConstant:24],
 
         [seg.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:8],
         [seg.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
@@ -827,6 +950,20 @@ static UIWindow *pvz2_game_main_window(UIWindow *excludeWindow) {
     int32_t activeTut = pvz2_engine_get_active_tutorial();
     int32_t tutState  = pvz2_engine_get_tutorial_state();
     BOOL inTut = pvz2_engine_is_in_tutorial();
+
+    // 首页最上方第一眼直达：新开局 + 多存档自由切换快捷栏
+    NSArray<NSDictionary<NSString *, id> *> *slots = pvz2_engine_list_save_slots();
+    NSString *curSlotName = @"主存档";
+    for (NSDictionary *s in slots) {
+        if ([s[@"active"] boolValue]) {
+            curSlotName = s[@"name"] ?: curSlotName;
+            break;
+        }
+    }
+    [self.contentStack addArrangedSubview:[self makeSectionHeader:[NSString stringWithFormat:@"新开局与多存档（当前：%@ · 共 %lu 个槽位）", curSlotName, (unsigned long)slots.count]]];
+    UIButton *bHomeNew  = [self makeWideButton:@"一键新开局（全新存档）" tag:801 bg:[UIColor colorWithRed:0.92 green:0.54 blue:0.12 alpha:1.0] fg:[UIColor whiteColor] enabled:YES];
+    UIButton *bHomeSlot = [self makeWideButton:[NSString stringWithFormat:@"切换之前的存档 (%lu)", (unsigned long)slots.count] tag:416 bg:[UIColor colorWithRed:0.20 green:0.52 blue:0.86 alpha:1.0] fg:[UIColor whiteColor] enabled:YES];
+    [self.contentStack addArrangedSubview:[self makeButtonPair:bHomeNew right:bHomeSlot]];
 
     NSString *tutBanner = inTut
         ? [NSString stringWithFormat:@"新手教程护盾（保护生效中 · 教程#%d · 进度%d/18）", activeTut, tutState]
@@ -1818,18 +1955,23 @@ static void pvz2_mod_entry(void) {
         // 第 1 步（最关键）：在 main() 与游戏读档之前，立即消费落地待切换/新开局事务
         pvz2_engine_apply_pending_save_switch_at_launch();
 
-        // 第 2 步：延后至引擎完成主画面初始化后再挂载悬浮球，绝不抢占首屏隐私/登录/加载流程
+        // 第 2 步：若底包共存旧版 dylib，在其挂载后立即热接管清理，并在引擎就绪后挂载 v3.3 悬浮球
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.7 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [[PvZ2ModOverlayV33 shared] purgeLegacyOverlays];
+        });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            [[PvZ2ModOverlay shared] installWhenReady];
+            [[PvZ2ModOverlayV33 shared] installWhenReady];
         });
 
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
                                                           object:nil
                                                            queue:[NSOperationQueue mainQueue]
                                                       usingBlock:^(NSNotification * _Nonnull note) {
-            if ([PvZ2ModOverlay shared].installed) {
-                [[PvZ2ModOverlay shared] installWhenReady];
+            [[PvZ2ModOverlayV33 shared] purgeLegacyOverlays];
+            if ([PvZ2ModOverlayV33 shared].installed) {
+                [[PvZ2ModOverlayV33 shared] installWhenReady];
             }
         }];
     }

@@ -25,15 +25,22 @@
 #import <string.h>
 #import <unistd.h>
 
-static NSString * const kPvZ2ModCheatFlagsKey    = @"com.pvz2mod.cheat_flags_v32";
-static NSString * const kPvZ2ModLockSunKey       = @"com.pvz2mod.lock_sun_v32";
-static NSString * const kPvZ2ModTutorialGuardKey = @"com.pvz2mod.tutorial_guard_v32";
+static NSString * const kPvZ2ModCheatFlagsKey    = @"com.pvz2mod.cheat_flags_v33";
+static NSString * const kPvZ2ModLockSunKey       = @"com.pvz2mod.lock_sun_v33";
+static NSString * const kPvZ2ModTutorialGuardKey = @"com.pvz2mod.tutorial_guard_v33";
 
-// 旧版持久化键（升级时自动清理）
+// 旧版持久化键（升级或与底包旧 dylib 共存时自动清零冻结，彻底阻止旧版后台定时器与危险开关生效）
 static NSString * const kLegacyFlagsV1  = @"com.pvz2mod.cheat_flags_v1";
 static NSString * const kLegacyFlagsV2  = @"com.pvz2mod.cheat_flags_v2";
 static NSString * const kLegacyFlagsV3  = @"com.pvz2mod.cheat_flags_v3";
 static NSString * const kLegacyFlagsV31 = @"com.pvz2mod.cheat_flags_v31";
+static NSString * const kLegacyFlagsV32 = @"com.pvz2mod.cheat_flags_v32";
+static NSString * const kLegacySunV0    = @"com.pvz2mod.lock_sun";
+static NSString * const kLegacySunV1    = @"com.pvz2mod.lock_sun_v1";
+static NSString * const kLegacySunV2    = @"com.pvz2mod.lock_sun_v2";
+static NSString * const kLegacySunV3    = @"com.pvz2mod.lock_sun_v3";
+static NSString * const kLegacySunV31   = @"com.pvz2mod.lock_sun_v31";
+static NSString * const kLegacySunV32   = @"com.pvz2mod.lock_sun_v32";
 
 // 允许的安全开关总掩码（严格排除 bit8 PopUpDisabled、bit22 AutoCompleteMode、bit23 FakePurchaseLoop）
 static const uint32_t kSafeCheatMask =
@@ -400,6 +407,14 @@ static NSArray<NSString *> *pvz2_collect_safe_plant_names(void) {
 }
 
 static void pvz2_tick_main_guard(void) {
+    // 0. 若底包残留旧版 dylib 覆写了跳板槽，立即强制夺回至 v3.3 无锁防卡死回调
+    if (gCheatBridgeActive) {
+        void **slot = (void **)pvz2_ptr(kVA_CheatBridgeSlot);
+        if (*slot != (void *)&pvz2_cheat_bridge_callback) {
+            *slot = (void *)&pvz2_cheat_bridge_callback;
+        }
+    }
+
     // 1. 仅在主线程刷新新手教程缓存状态，供跳板热路径安全无锁读取
     gCachedInTutorial = pvz2_compute_in_tutorial_mainthread();
 
@@ -430,15 +445,20 @@ void pvz2_engine_init(void) {
     pvz2_ensure_slide();
 
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    // 清理旧版可能残留的危险配置键
-    [ud removeObjectForKey:kLegacyFlagsV1];
-    [ud removeObjectForKey:kLegacyFlagsV2];
-    [ud removeObjectForKey:kLegacyFlagsV3];
-
-    if ([ud objectForKey:kPvZ2ModCheatFlagsKey] == nil && [ud objectForKey:kLegacyFlagsV31] != nil) {
-        uint32_t migrated = (uint32_t)[ud integerForKey:kLegacyFlagsV31] & kSafeCheatMask;
-        [ud setInteger:(NSInteger)migrated forKey:kPvZ2ModCheatFlagsKey];
-        [ud removeObjectForKey:kLegacyFlagsV31];
+    // 迁移安全配置后彻底清零所有旧版键，确保即使底包共存旧版 dylib 其后台定时器也完全静默
+    if ([ud objectForKey:kPvZ2ModCheatFlagsKey] == nil) {
+        if ([ud objectForKey:kLegacyFlagsV32] != nil) {
+            [ud setInteger:([ud integerForKey:kLegacyFlagsV32] & kSafeCheatMask) forKey:kPvZ2ModCheatFlagsKey];
+        } else if ([ud objectForKey:kLegacyFlagsV31] != nil) {
+            [ud setInteger:([ud integerForKey:kLegacyFlagsV31] & kSafeCheatMask) forKey:kPvZ2ModCheatFlagsKey];
+        }
+    }
+    if ([ud objectForKey:kPvZ2ModLockSunKey] == nil && [ud objectForKey:kLegacySunV32] != nil) {
+        [ud setBool:[ud boolForKey:kLegacySunV32] forKey:kPvZ2ModLockSunKey];
+    }
+    for (NSString *oldKey in @[kLegacyFlagsV1, kLegacyFlagsV2, kLegacyFlagsV3, kLegacyFlagsV31, kLegacyFlagsV32,
+                               kLegacySunV0, kLegacySunV1, kLegacySunV2, kLegacySunV3, kLegacySunV31, kLegacySunV32]) {
+        [ud removeObjectForKey:oldKey];
     }
 
     uint32_t savedFlags = (uint32_t)[ud integerForKey:kPvZ2ModCheatFlagsKey];

@@ -6,7 +6,7 @@ on:
       runner:
         description: 'macOS runner label'
         required: false
-        default: 'macos-14'
+        default: 'macos-26'
   push:
     paths:
       - 'PvZ2Mod/**'
@@ -14,7 +14,7 @@ on:
 
 jobs:
   build-ios:
-    runs-on: ${{ github.event.inputs.runner || 'macos-14' }}
+    runs-on: ${{ github.event.inputs.runner || 'macos-26' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -65,13 +65,13 @@ jobs:
               assert raw.startswith(b"!<arch>\ndebian-binary   ")
 
           for arch, prefix, fname in (
-              ("iphoneos-arm64", "var/jb/Library/MobileSubstrate/DynamicLibraries", "PvZ2Mod_3.2.0_rootless.deb"),
-              ("iphoneos-arm", "Library/MobileSubstrate/DynamicLibraries", "PvZ2Mod_3.2.0_rootful.deb"),
+              ("iphoneos-arm64", "var/jb/Library/MobileSubstrate/DynamicLibraries", "PvZ2Mod_3.3.0_rootless.deb"),
+              ("iphoneos-arm", "Library/MobileSubstrate/DynamicLibraries", "PvZ2Mod_3.3.0_rootful.deb"),
           ):
               ctrl = (
                   "Package: com.pvz2mod.chs.floating\n"
                   "Name: PvZ2 Floating Mod Menu Multi-Save Stable (4.3.3)\n"
-                  "Version: 3.2.0\n"
+                  "Version: 3.3.0\n"
                   f"Architecture: {arch}\n"
                   "Description: Floating ball mod menu for Plants vs. Zombies 2 CN v4.3.3.\n"
                   "Maintainer: LocalWorkbench\n"
@@ -96,6 +96,6 @@ jobs:
           path: |
             PvZ2Mod/build/PvZ2Mod_arm64.dylib
             PvZ2Mod/build/PvZ2Mod.dylib
-            PvZ2Mod/build/PvZ2Mod_3.2.0_rootless.deb
-            PvZ2Mod/build/PvZ2Mod_3.2.0_rootful.deb
+            PvZ2Mod/build/PvZ2Mod_3.3.0_rootless.deb
+            PvZ2Mod/build/PvZ2Mod_3.3.0_rootful.deb
             PvZ2Mod/PvZ2Mod.plist
